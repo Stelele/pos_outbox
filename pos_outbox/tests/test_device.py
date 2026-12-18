@@ -84,6 +84,60 @@ class TestDevice(OutboxFixtureBed):
 		self.assertEqual(third["code"], f"T{start + 2}")
 		self.assertEqual(frappe.db.count("POS Till Device", {"code": third["code"]}), 1)
 
+	def test_two_companies_both_get_t1(self):
+		second_company = "_Test Company 1"
+		second_profile = self._create_profile_for_company(second_company)
+
+		first = self._register(self._new_uuid())
+		second = register_device(self._new_uuid(), second_profile.name, "pos_outbox-test")
+
+		self.assertEqual(first["code"], "T1")
+		self.assertEqual(second["code"], "T1")
+		self.assertEqual(
+			frappe.db.count("POS Till Device", {"company": self.profile.company, "code": "T1"}), 1
+		)
+		self.assertEqual(frappe.db.count("POS Till Device", {"company": second_company, "code": "T1"}), 1)
+
+	def _create_profile_for_company(self, company):
+		write_off = frappe.db.get_value(
+			"Account",
+			{"company": company, "is_group": 0, "root_type": "Expense", "disabled": 0},
+			"name",
+			order_by="creation",
+		)
+		profile_name = "OBOX Profile " + uuid.uuid4().hex[:10]
+		return frappe.get_doc(
+			{
+				"doctype": "POS Profile",
+				"name": profile_name,
+				"pos_profile_name": profile_name,
+				"company": company,
+				"warehouse": frappe.db.get_value(
+					"Warehouse",
+					{"company": company, "is_group": 0, "disabled": 0},
+					"name",
+					order_by="creation",
+				),
+				"currency": frappe.db.get_value("Company", company, "default_currency"),
+				"write_off_account": write_off,
+				"write_off_cost_center": frappe.db.get_value(
+					"Cost Center", {"company": company, "is_group": 0}, "name", order_by="creation"
+				),
+				"payments": [
+					{
+						"default": 1,
+						"mode_of_payment": "Cash",
+						"default_account": frappe.db.get_value(
+							"Account",
+							{"account_type": "Cash", "company": company, "is_group": 0},
+							"name",
+							order_by="creation",
+						),
+					}
+				],
+			}
+		).insert(ignore_permissions=True)
+
 	def test_verify_accepts_current_and_previous_secret(self):
 		registration = self._register(self._new_uuid())
 		opening_entry = self.open_pos()
