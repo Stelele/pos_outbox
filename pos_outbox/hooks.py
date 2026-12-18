@@ -96,7 +96,8 @@ required_apps = ["erpnext"]
 # ------------
 
 # before_install = "pos_outbox.install.before_install"
-# after_install = "pos_outbox.install.after_install"
+after_install = "pos_outbox.setup.custom_fields.ensure_custom_fields"
+after_migrate = "pos_outbox.setup.custom_fields.ensure_custom_fields"
 
 # Uninstallation
 # ------------
@@ -159,13 +160,14 @@ required_apps = ["erpnext"]
 # ---------------
 # Hook on document methods and events
 
-# doc_events = {
-# 	"*": {
-# 		"on_update": "method",
-# 		"on_cancel": "method",
-# 		"on_trash": "method"
-# 	}
-# }
+doc_events = {
+	"POS Settings": {
+		"validate": "pos_outbox.settings.validate_pos_settings",
+	},
+	"POS Invoice": {
+		"before_insert": "pos_outbox.settings.clear_outbox_fields_on_amend",
+	},
+}
 
 # Scheduled Tasks
 # ---------------
