@@ -1,0 +1,112 @@
+{
+ "actions": [],
+ "allow_import": 0,
+ "autoname": "autoincrement",
+ "creation": "2026-12-19 00:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "device",
+  "opening_entry",
+  "last_seen",
+  "waiting_count",
+  "waiting_amount",
+  "highest_seq_created",
+  "highest_seq_accepted",
+  "oldest_waiting",
+  "acked_stop_at"
+ ],
+ "fields": [
+  {
+   "fieldname": "device",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Device",
+   "options": "POS Till Device",
+   "reqd": 1
+  },
+  {
+   "fieldname": "opening_entry",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Opening Entry",
+   "options": "POS Opening Entry",
+   "reqd": 1
+  },
+  {
+   "fieldname": "last_seen",
+   "fieldtype": "Datetime",
+   "label": "Last Seen"
+  },
+  {
+   "default": "0",
+   "fieldname": "waiting_count",
+   "fieldtype": "Int",
+   "label": "Waiting Count"
+  },
+  {
+   "default": "0",
+   "fieldname": "waiting_amount",
+   "fieldtype": "Currency",
+   "label": "Waiting Amount"
+  },
+  {
+   "default": "0",
+   "fieldname": "highest_seq_created",
+   "fieldtype": "Int",
+   "label": "Highest Seq Created"
+  },
+  {
+   "default": "0",
+   "fieldname": "highest_seq_accepted",
+   "fieldtype": "Int",
+   "label": "Highest Seq Accepted"
+  },
+  {
+   "fieldname": "oldest_waiting",
+   "fieldtype": "Datetime",
+   "label": "Oldest Waiting"
+  },
+  {
+   "fieldname": "acked_stop_at",
+   "fieldtype": "Datetime",
+   "label": "Acked Stop At"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-19 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "POS Outbox",
+ "name": "POS Device Session",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}

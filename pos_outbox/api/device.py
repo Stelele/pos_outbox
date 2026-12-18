@@ -1,0 +1,197 @@
+"""Till device registration, authentication and heartbeat endpoints."""
+
+import hashlib
+import secrets
+
+import frappe
+from frappe.utils import cint, flt, now
+
+from pos_outbox import warnings
+
+
+def _hash_secret(secret: str) -> str:
+	return hashlib.sha256(secret.encode("utf-8")).hexdigest()
+
+
+def _new_secret() -> str:
+	return secrets.token_urlsafe(32)
+
+
+def _next_code(company: str) -> str:
+	codes = frappe.get_all("POS Till Device", filters={"company": company}, pluck="code")
+	highest = 0
+	for code in codes:
+		if code and code.startswith("T") and code[1:].isdigit():
+			highest = max(highest, int(code[1:]))
+	return f"T{highest + 1}"
+
+
+@frappe.whitelist()
+def register_device(device_uuid: str, pos_profile: str, user_agent: str) -> dict:
+	"""Register a till device (idempotent per client device UUID).
+
+	The code is allocated per company as max existing numeric suffix + 1;
+	retired devices keep their code so codes are never reused. Every call rotates
+	the device secret.
+	"""
+	pos_profile = (pos_profile or "").strip()
+	company = frappe.db.get_value("POS Profile", pos_profile, "company")
+	if not company:
+		frappe.throw(f"POS Profile not found: {pos_profile}")
+
+	secret = _new_secret()
+	secret_hash = _hash_secret(secret)
+
+	if frappe.db.exists("POS Till Device", device_uuid):
+		doc = frappe.get_doc("POS Till Device", device_uuid)
+		doc.previous_secret_hash = doc.secret_hash
+		doc.secret_hash = secret_hash
+		doc.user_agent = user_agent
+		doc.registered_by = frappe.session.user
+		doc.save(ignore_permissions=True)
+	else:
+		doc = frappe.get_doc(
+			{
+				"doctype": "POS Till Device",
+				"name": device_uuid,
+				"code": _next_code(company),
+				"company": company,
+				"pos_profile": pos_profile,
+				"registered_by": frappe.session.user,
+				"user_agent": user_agent,
+				"secret_hash": secret_hash,
+				"status": "Active",
+			}
+		)
+		doc.insert(ignore_permissions=True)
+
+	return {
+		"device": doc.name,
+		"code": doc.code,
+		"secret": secret,
+		"highest_seq_accepted": cint(doc.highest_seq_accepted),
+	}
+
+
+@frappe.whitelist()
+def verify_device(device: str, secret: str):
+	"""Return the POS Till Device for a valid current or previous secret."""
+	if not device or not frappe.db.exists("POS Till Device", device):
+		frappe.throw("Invalid device credentials", frappe.AuthenticationError)
+
+	doc = frappe.get_doc("POS Till Device", device)
+	provided = _hash_secret(str(secret or ""))
+	known_hashes = (doc.secret_hash, doc.previous_secret_hash)
+	if not any(known and secrets.compare_digest(provided, known) for known in known_hashes):
+		warnings.raise_warning(
+			"device_clone",
+			message=f"Device {doc.code} presented an invalid secret.",
+			what_to_do="Check whether this till's browser profile was copied or restored from a backup.",
+			device=device,
+			pos_profile=doc.pos_profile,
+		)
+		frappe.throw("Invalid device credentials", frappe.AuthenticationError)
+
+	return doc
+
+
+@frappe.whitelist()
+def heartbeat(
+	device: str,
+	secret: str,
+	opening_entry: str,
+	waiting_count: int,
+	waiting_amount: float,
+	highest_seq_created: int,
+	oldest_waiting: str | None,
+	build: str,
+	schema_version: int,
+	persisted: int,
+	storage_estimate: dict | None = None,
+) -> dict:
+	"""Record device state for an opening and rotate the device secret."""
+	device_doc = verify_device(device, secret)
+
+	server_time = now()
+	waiting_count = cint(waiting_count)
+	waiting_amount = flt(waiting_amount)
+	highest_seq_created = cint(highest_seq_created)
+	persisted = cint(persisted)
+	oldest_waiting = oldest_waiting or None
+
+	stored_seq = cint(device_doc.highest_seq_created)
+	if highest_seq_created < stored_seq:
+		warnings.raise_warning(
+			"till_wiped",
+			message=(
+				f"Device {device_doc.code} reported highest seq {highest_seq_created}, "
+				f"lower than stored {stored_seq}."
+			),
+			what_to_do="Check the till for lost sales or a cleared browser cache.",
+			device=device,
+			pos_profile=device_doc.pos_profile,
+			details={"reported": highest_seq_created, "stored": stored_seq},
+		)
+	highest_seq_created = max(stored_seq, highest_seq_created)
+
+	new_secret = _new_secret()
+	previous_secret_hash = device_doc.secret_hash
+	secret_hash = _hash_secret(new_secret)
+	highest_seq_accepted = cint(device_doc.highest_seq_accepted)
+
+	frappe.db.set_value(
+		"POS Till Device",
+		device,
+		{
+			"secret_hash": secret_hash,
+			"previous_secret_hash": previous_secret_hash,
+			"highest_seq_created": highest_seq_created,
+			"last_seen": server_time,
+			"persisted": persisted,
+			"build": build,
+		},
+		update_modified=False,
+	)
+
+	session_name = frappe.db.exists("POS Device Session", {"device": device, "opening_entry": opening_entry})
+	if session_name:
+		existing_created = cint(
+			frappe.db.get_value("POS Device Session", session_name, "highest_seq_created")
+		)
+		frappe.db.set_value(
+			"POS Device Session",
+			session_name,
+			{
+				"last_seen": server_time,
+				"waiting_count": waiting_count,
+				"waiting_amount": waiting_amount,
+				"highest_seq_created": max(existing_created, highest_seq_created),
+				"highest_seq_accepted": highest_seq_accepted,
+				"oldest_waiting": oldest_waiting,
+			},
+			update_modified=False,
+		)
+	else:
+		frappe.get_doc(
+			{
+				"doctype": "POS Device Session",
+				"device": device,
+				"opening_entry": opening_entry,
+				"last_seen": server_time,
+				"waiting_count": waiting_count,
+				"waiting_amount": waiting_amount,
+				"highest_seq_created": highest_seq_created,
+				"highest_seq_accepted": highest_seq_accepted,
+				"oldest_waiting": oldest_waiting,
+			}
+		).insert(ignore_permissions=True)
+
+	opening_status = frappe.db.get_value("POS Opening Entry", opening_entry, "status") or ""
+
+	return {
+		"server_time": server_time,
+		"secret": new_secret,
+		"stop_selling": False,
+		"opening_status": opening_status,
+		"held_outcomes": [],
+	}

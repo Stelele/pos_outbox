@@ -1,0 +1,1 @@
+"""POS outbox ingest helpers."""
