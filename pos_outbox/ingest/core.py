@@ -365,8 +365,12 @@ def ingest_one(entry: dict, device, interactive: bool) -> dict:
 			device=device.name,
 			cashier=entry.get("user") or conflict_row.get("user"),
 			till_receipt_no=entry.get("till_receipt_no") or conflict_row.get("till_receipt_no"),
-			outbox_entry=uuid,
-			details={"seq": cint(entry.get("seq")), "existing_entry": conflict_row.name},
+			outbox_entry=None,
+			details={
+				"seq": cint(entry.get("seq")),
+				"existing_entry": conflict_row.name,
+				"colliding_uuid": uuid,
+			},
 			dedupe_key=f"seq_reuse:{device.name}:{cint(entry.get('seq'))}",
 		)
 		frappe.db.commit()
