@@ -205,10 +205,16 @@ def _validate_entry(entry, device, row):
 		frappe.throw("Stored entry sequence does not match.")
 
 
-def _mark_accepted(entry, device, invoice):
+def _mark_accepted(entry, device, invoice=None, **extra_fields):
 	uuid = entry.get("uuid")
 	seq = cint(entry.get("seq"))
-	_update_entry(uuid, status="accepted", pos_invoice=invoice.name, message=None)
+	fields = {
+		"status": "accepted",
+		"pos_invoice": invoice.name if invoice else None,
+		"message": None,
+		**extra_fields,
+	}
+	_update_entry(uuid, **fields)
 
 	current_device_seq = cint(frappe.db.get_value("POS Till Device", device.name, "highest_seq_accepted"))
 	new_device_seq = max(current_device_seq, seq)
@@ -242,6 +248,152 @@ def _mark_accepted(entry, device, invoice):
 				"highest_seq_accepted": seq,
 			}
 		).insert(ignore_permissions=True)
+
+
+def _validate_void_entry(entry, device, row):
+	if entry.get("device") != device.name:
+		frappe.throw("Entry device does not match the authenticated device.")
+	if row.get("device") and row.get("device") != device.name:
+		frappe.throw("Stored entry device does not match the authenticated device.")
+	if row.get("seq") != cint(entry.get("seq")):
+		frappe.throw("Stored entry sequence does not match.")
+
+	opening_name = entry.get("opening_entry")
+	opening = (
+		frappe.db.get_value(
+			"POS Opening Entry",
+			opening_name,
+			["name", "user", "pos_profile", "company"],
+			as_dict=True,
+		)
+		if opening_name
+		else None
+	)
+	if not opening:
+		frappe.throw(f"POS Opening Entry not found: {opening_name}")
+	if opening.pos_profile != entry.get("pos_profile"):
+		frappe.throw(
+			f"POS Opening Entry {opening_name} does not belong to POS Profile {entry.get('pos_profile')}."
+		)
+	if entry.get("user") != opening.user:
+		frappe.throw(f"User {entry.get('user')} does not match the opening entry user {opening.user}.")
+
+	# A void for a sale whose session has already closed must still be recorded,
+	# so unlike a sale this does not require the opening entry to still be Open.
+	profile = frappe.db.get_value("POS Profile", entry.get("pos_profile"), ["name", "company"], as_dict=True)
+	if not profile:
+		frappe.throw(f"POS Profile not found: {entry.get('pos_profile')}")
+	if device.company != profile.company:
+		frappe.throw(f"Device company {device.company} does not match POS Profile company {profile.company}.")
+	if getattr(device, "pos_profile", None) and device.pos_profile != entry.get("pos_profile"):
+		frappe.throw("Entry POS Profile does not match the device's POS Profile.")
+
+
+def _void_target_uuid(entry):
+	target_uuid = _payload_dict(entry).get("voids")
+	if not isinstance(target_uuid, str) or not target_uuid:
+		frappe.throw("Void entry payload must contain the uuid of the entry it voids.")
+	if target_uuid == entry.get("uuid"):
+		frappe.throw("Void entry cannot void itself.")
+	return target_uuid
+
+
+def _insert_voided_target(target_uuid, entry, user):
+	now = now_datetime()
+	existing_min = cint(
+		frappe.db.sql(
+			f"select coalesce(min(seq), 0) from {_ENTRY_TABLE} where device=%s",
+			(entry.get("device"),),
+		)[0][0]
+	)
+	# Real entries have positive seqs; negative seqs keep placeholders clear of
+	# the unique (device, seq) index.
+	seq = min(existing_min, 0) - 1
+	frappe.db.sql(
+		f"""insert into {_ENTRY_TABLE}
+		(`name`, `creation`, `modified`, `modified_by`, `owner`, `docstatus`, `idx`,
+		 `device`, `seq`, `user`, `opening_entry`, `pos_profile`, `schema_version`,
+		 `mode`, `status`, `message`, `attempts`, `outcome_delivered`)
+		values (%s, %s, %s, %s, %s, 0, 0, %s, %s, %s, %s, %s, 1, %s, 'voided', %s, 0, 1)""",
+		(
+			target_uuid,
+			now,
+			now,
+			user,
+			user,
+			entry.get("device"),
+			seq,
+			entry.get("user"),
+			entry.get("opening_entry"),
+			entry.get("pos_profile"),
+			entry.get("mode") or "online",
+			"Voided before the sale reached the server.",
+		),
+	)
+
+
+def _void_accepted_invoice(entry, device, target, invoice_name, uuid):
+	invoice = frappe.get_doc("POS Invoice", invoice_name)
+	opening_status = frappe.db.get_value("POS Opening Entry", target.get("opening_entry"), "status")
+
+	if invoice.docstatus == 2:
+		_update_entry(target.get("name"), status="voided", message=f"Cancelled by void entry {uuid}.")
+		return
+
+	if invoice.docstatus == 1 and opening_status == "Open":
+		invoice.flags.ignore_permissions = True
+		invoice.cancel()
+		_update_entry(target.get("name"), status="voided", message=f"Cancelled by void entry {uuid}.")
+		return
+
+	warning_name = warnings.raise_warning(
+		"void_after_ingest",
+		message=(
+			f"Void entry {uuid} targets sale {target.get('name')}, which was already posted as "
+			f"{invoice_name}; the POS session is closed so the invoice was kept."
+		),
+		what_to_do="Review the invoice; if the sale did not happen, issue a return or credit note.",
+		pos_profile=target.get("pos_profile") or entry.get("pos_profile"),
+		device=device.name,
+		cashier=target.get("user") or entry.get("user"),
+		amount=_entry_amount(target),
+		till_receipt_no=target.get("till_receipt_no") or entry.get("till_receipt_no"),
+		pos_invoice=invoice_name,
+		outbox_entry=target.get("name"),
+		details={
+			"void_entry": uuid,
+			"target_entry": target.get("name"),
+			"invoice_docstatus": invoice.docstatus,
+			"opening_status": opening_status,
+		},
+		dedupe_key=f"void_after_ingest:{target.get('name')}",
+	)
+	if warning_name:
+		_update_entry(target.get("name"), warning=warning_name)
+
+
+def _handle_void(entry, device, user, uuid):
+	target_uuid = _void_target_uuid(entry)
+	target_rows = frappe.db.sql(
+		f"select * from {_ENTRY_TABLE} where name=%s for update", (target_uuid,), as_dict=True
+	)
+	target = target_rows[0] if target_rows else None
+
+	if target is None:
+		_insert_voided_target(target_uuid, entry, user)
+	elif target.get("status") == "voided":
+		pass
+	elif target.get("status") == "accepted":
+		if target.get("pos_invoice"):
+			_void_accepted_invoice(entry, device, target, target.get("pos_invoice"), uuid)
+	else:
+		_update_entry(
+			target_uuid,
+			status="voided",
+			message=f"Voided by entry {uuid} before an invoice was created.",
+		)
+
+	_mark_accepted(entry, device, voids=target_uuid)
 
 
 def _handle_transient(entry, device, exc, uuid):
@@ -379,7 +531,12 @@ def ingest_one(entry: dict, device, interactive: bool) -> dict:
 	row = rows[0]
 
 	# 3. Final entries are immutable: a matching fingerprint replays the stored
-	# outcome, a different one is a duplicate-UUID conflict.
+	# outcome, a different one is a duplicate-UUID conflict. A voided tombstone
+	# has no authoritative payload yet, so a late original always reads voided.
+	if row.get("status") == "voided":
+		frappe.db.rollback()
+		return _stored_outcome(row)
+
 	if row.get("payload_hash") != entry.get("payload_hash"):
 		return _handle_duplicate_payload(entry, row, device, uuid)
 
@@ -389,6 +546,13 @@ def ingest_one(entry: dict, device, interactive: bool) -> dict:
 
 	# 4-5. Validate, build, submit and record the accepted outcome atomically.
 	try:
+		if entry.get("kind") == "void":
+			_validate_void_entry(entry, device, row)
+			_handle_void(entry, device, user, uuid)
+			frappe.db.commit()
+			frappe.clear_messages()
+			return _result(uuid, "accepted")
+
 		_validate_entry(entry, device, row)
 		invoice = build.build_invoice(entry)
 		invoice.submit()
