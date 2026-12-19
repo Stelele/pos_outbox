@@ -1,6 +1,9 @@
+import threading
+import uuid
 from unittest.mock import patch
 
 import frappe
+from frappe.utils import now_datetime
 
 from pos_outbox.ingest.core import ingest_one
 from pos_outbox.tests.ingest_bed import IngestFixtureBed
@@ -64,3 +67,120 @@ class TestVoid(IngestFixtureBed):
 			call for call in warn.call_args_list if call.args and call.args[0] == "void_after_ingest"
 		]
 		self.assertEqual(len(void_warnings), 1)
+
+	def test_void_cross_profile_target_is_held(self):
+		sale = self.make_entry(seq=1)
+		sale_result = ingest_one(sale, self.device, interactive=False)
+		self.assertEqual(sale_result["status"], "accepted")
+
+		other_profile = self.create_profile()
+		frappe.db.set_value("POS Outbox Entry", sale["uuid"], "pos_profile", other_profile.name)
+		frappe.db.commit()
+
+		void = self.make_void(sale["uuid"], seq=2)
+		result = ingest_one(void, self.device, interactive=False)
+
+		self.assertEqual(result["status"], "held")
+		self.assertIsNone(result["invoice"])
+		self.assertIn("POS Profile", result["message"] or "")
+		invoice = frappe.get_doc("POS Invoice", sale_result["invoice"])
+		self.assertEqual(invoice.docstatus, 1)
+		target = frappe.db.get_value(
+			"POS Outbox Entry", sale["uuid"], ["status", "pos_invoice"], as_dict=True
+		)
+		self.assertEqual(target.status, "accepted")
+		self.assertEqual(target.pos_invoice, sale_result["invoice"])
+		self.assertEqual(frappe.db.get_value("POS Outbox Entry", void["uuid"], "status"), "held")
+		self.assertFalse(frappe.db.get_value("POS Outbox Entry", void["uuid"], "voids"))
+
+	def test_concurrent_void_tombstones_do_not_collide(self):
+		targets = [str(uuid.uuid4()), str(uuid.uuid4())]
+		voids = [
+			self.make_void(targets[0], seq=1),
+			self.make_void(targets[1], seq=2),
+		]
+		frappe.db.commit()
+
+		barrier = threading.Barrier(2)
+		results = [None, None]
+		errors = []
+		site = frappe.local.site
+
+		def run_void(index, entry):
+			frappe.init(site)
+			frappe.connect()
+			try:
+				frappe.session.user = "Administrator"
+				device = frappe.get_doc("POS Till Device", self.device_name)
+				barrier.wait(timeout=10)
+				results[index] = ingest_one(entry, device, interactive=False)
+			except Exception as exc:
+				errors.append(exc)
+			finally:
+				try:
+					frappe.db.close()
+				finally:
+					frappe.destroy()
+
+		threads = [
+			threading.Thread(target=run_void, args=(index, entry)) for index, entry in enumerate(voids)
+		]
+		for thread in threads:
+			thread.start()
+		for thread in threads:
+			thread.join(timeout=30)
+
+		self.assertFalse(errors, errors)
+		self.assertTrue(all(not thread.is_alive() for thread in threads))
+		self.assertEqual([result["status"] for result in results], ["accepted", "accepted"])
+		frappe.db.commit()
+		rows = [
+			frappe.db.get_value("POS Outbox Entry", target, ["status", "seq"], as_dict=True)
+			for target in targets
+		]
+		for row in rows:
+			self.assertEqual(row.status, "voided")
+			self.assertLess(row.seq, 0)
+		self.assertNotEqual(rows[0].seq, rows[1].seq)
+
+	def test_void_target_insert_race_rereads_existing_target(self):
+		from pos_outbox.ingest import core as ingest_core
+
+		target_uuid = str(uuid.uuid4())
+		void = self.make_void(target_uuid, seq=1)
+		frappe.db.commit()
+		original_insert = ingest_core._insert_voided_target
+
+		def racing_insert(target, entry, user):
+			now = now_datetime()
+			frappe.db.sql(
+				"""insert into `tabPOS Outbox Entry`
+				(`name`, `creation`, `modified`, `modified_by`, `owner`, `docstatus`, `idx`,
+				 `device`, `seq`, `user`, `opening_entry`, `pos_profile`, `schema_version`,
+				 `mode`, `status`, `attempts`, `outcome_delivered`)
+				values (%s, %s, %s, 'Administrator', 'Administrator', 0, 0, %s, %s, %s, %s, %s,
+				        1, 'online', 'processing', 0, 1)""",
+				(
+					target,
+					now,
+					now,
+					self.device_name,
+					99,
+					self.cashier,
+					self.opening,
+					self.profile.name,
+				),
+			)
+			return original_insert(target, entry, user)
+
+		with patch("pos_outbox.ingest.core._insert_voided_target", side_effect=racing_insert):
+			result = ingest_one(void, self.device, interactive=False)
+
+		self.assertEqual(result["status"], "accepted")
+		target_row = frappe.db.get_value("POS Outbox Entry", target_uuid, ["status", "seq"], as_dict=True)
+		self.assertEqual(target_row.status, "voided")
+		self.assertEqual(target_row.seq, 99)
+		self.assertEqual(
+			frappe.db.count("POS Invoice", {"pos_outbox_id": target_uuid}),
+			0,
+		)

@@ -300,6 +300,12 @@ def _void_target_uuid(entry):
 
 def _insert_voided_target(target_uuid, entry, user):
 	now = now_datetime()
+	# Serialize tombstone seq allocation per device so concurrent voids for
+	# different unseen targets cannot compute the same negative seq.
+	frappe.db.sql(
+		"select name from `tabPOS Till Device` where name=%s for update",
+		(entry.get("device"),),
+	)
 	existing_min = cint(
 		frappe.db.sql(
 			f"select coalesce(min(seq), 0) from {_ENTRY_TABLE} where device=%s",
@@ -372,27 +378,67 @@ def _void_accepted_invoice(entry, device, target, invoice_name, uuid):
 		_update_entry(target.get("name"), warning=warning_name)
 
 
-def _handle_void(entry, device, user, uuid):
-	target_uuid = _void_target_uuid(entry)
-	target_rows = frappe.db.sql(
-		f"select * from {_ENTRY_TABLE} where name=%s for update", (target_uuid,), as_dict=True
+def _load_void_target(target_uuid, lock=False):
+	lock_clause = " for update" if lock else ""
+	rows = frappe.db.sql(
+		f"select * from {_ENTRY_TABLE} where name=%s{lock_clause}", (target_uuid,), as_dict=True
 	)
-	target = target_rows[0] if target_rows else None
+	return rows[0] if rows else None
 
-	if target is None:
-		_insert_voided_target(target_uuid, entry, user)
-	elif target.get("status") == "voided":
-		pass
-	elif target.get("status") == "accepted":
+
+def _validate_void_target(entry, device, target):
+	target_name = target.get("name")
+	if target.get("device") != entry.get("device"):
+		frappe.throw(f"Void entry cannot target entry {target_name} because it belongs to another device.")
+	if target.get("pos_profile") != entry.get("pos_profile"):
+		frappe.throw(
+			f"Void entry cannot target entry {target_name} because it belongs to another POS Profile."
+		)
+	target_company = frappe.db.get_value("POS Profile", target.get("pos_profile"), "company")
+	if target_company != device.company:
+		frappe.throw(f"Void entry cannot target entry {target_name} because it belongs to another company.")
+
+
+def _apply_void(entry, device, target, uuid):
+	target_uuid = target.get("name")
+	status = target.get("status")
+	if status == "voided":
+		return
+	if status == "accepted":
 		if target.get("pos_invoice"):
 			_void_accepted_invoice(entry, device, target, target.get("pos_invoice"), uuid)
-	else:
-		_update_entry(
-			target_uuid,
-			status="voided",
-			message=f"Voided by entry {uuid} before an invoice was created.",
-		)
+		return
+	_update_entry(
+		target_uuid,
+		status="voided",
+		message=f"Voided by entry {uuid} before an invoice was created.",
+	)
 
+
+def _handle_void(entry, device, user, uuid):
+	target_uuid = _void_target_uuid(entry)
+	target = _load_void_target(target_uuid)
+	if target is None:
+		try:
+			_insert_voided_target(target_uuid, entry, user)
+		except Exception as exc:
+			if not (isinstance(exc, frappe.DuplicateEntryError) or frappe.db.is_duplicate_entry(exc)):
+				raise
+			# The original arrived (or a peer voided this target) between the
+			# lookup and the insert; re-read it and take the normal path.
+			target = _load_void_target(target_uuid, lock=True)
+			if target is None:
+				raise
+		else:
+			_mark_accepted(entry, device, voids=target_uuid)
+			return
+	else:
+		target = _load_void_target(target_uuid, lock=True)
+		if target is None:
+			frappe.throw(f"Outbox entry {target_uuid} disappeared while voiding.")
+
+	_validate_void_target(entry, device, target)
+	_apply_void(entry, device, target, uuid)
 	_mark_accepted(entry, device, voids=target_uuid)
 
 
@@ -547,6 +593,14 @@ def ingest_one(entry: dict, device, interactive: bool) -> dict:
 	# 4-5. Validate, build, submit and record the accepted outcome atomically.
 	try:
 		if entry.get("kind") == "void":
+			# Take the device lock before any plain read after step 1's commit:
+			# the transaction's snapshot then includes prior tombstones, and
+			# MariaDB cannot raise 1020 ("record has changed since last read")
+			# when this void waits for a concurrent void on the same device.
+			frappe.db.sql(
+				"select name from `tabPOS Till Device` where name=%s for update",
+				(device.name,),
+			)
 			_validate_void_entry(entry, device, row)
 			_handle_void(entry, device, user, uuid)
 			frappe.db.commit()
