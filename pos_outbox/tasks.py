@@ -1,0 +1,216 @@
+"""Scheduled POS outbox detectors, digest emails and closing alerts."""
+
+from datetime import timedelta
+from html import escape
+
+import frappe
+from frappe.utils import cint, flt, get_datetime, now_datetime
+
+from pos_outbox import warnings
+
+SEQ_GAP_GRACE_MINUTES = 30
+LONG_UNSYNCED_HOURS = 2
+DIGEST_AUTO_CLOSE_DAYS = 14
+AUTO_CLOSE_NOTE = "auto-closed after 14 days"
+
+
+def _device_info(device: str) -> dict:
+	info = frappe.db.get_value("POS Till Device", device, ["code", "pos_profile", "company"], as_dict=True)
+	return info or frappe._dict()
+
+
+def detect_seq_gaps() -> None:
+	"""Raise `seq_gap` warnings for accepted sequence numbers missing > 30 minutes.
+
+	Inside each device's accepted sequence range, a missing run is reported once
+	the accepted entry after it is older than the grace period. Each contiguous
+	run becomes one warning keyed `gap:{device}:{start}-{end}`.
+	"""
+	cutoff = now_datetime() - timedelta(minutes=SEQ_GAP_GRACE_MINUTES)
+	devices = frappe.get_all(
+		"POS Till Device",
+		fields=["name", "code", "pos_profile", "highest_seq_accepted"],
+	)
+	for device in devices:
+		highest = cint(device.highest_seq_accepted)
+		if highest <= 0:
+			continue
+
+		rows = frappe.db.sql(
+			"""select seq, creation, modified
+			   from `tabPOS Outbox Entry`
+			   where device=%s and status='accepted' and seq > 0
+			   order by seq""",
+			(device.name,),
+			as_dict=True,
+		)
+		accepted: dict[int, dict] = {}
+		for row in rows:
+			accepted.setdefault(cint(row.seq), row)
+
+		last_accepted_at = None
+		for row in accepted.values():
+			stamp = get_datetime(row.modified or row.creation)
+			if stamp and (last_accepted_at is None or stamp > last_accepted_at):
+				last_accepted_at = stamp
+
+		runs: list[tuple[int, int, int | None]] = []
+		run_start = None
+		for seq in range(1, highest + 1):
+			if seq in accepted:
+				if run_start is not None:
+					runs.append((run_start, seq - 1, seq))
+					run_start = None
+			elif run_start is None:
+				run_start = seq
+		if run_start is not None:
+			runs.append((run_start, highest, None))
+
+		for start, end, next_seq in runs:
+			reference_row = accepted.get(next_seq) if next_seq is not None else None
+			reference_at = (
+				get_datetime(reference_row.modified or reference_row.creation)
+				if reference_row
+				else last_accepted_at
+			)
+			if reference_at is None or reference_at > cutoff:
+				continue
+
+			missing = list(range(start, end + 1))
+			code = device.code or device.name
+			warnings.raise_warning(
+				"seq_gap",
+				message=(
+					f"Till {code} is missing accepted sequence(s) {start}-{end} "
+					f"({len(missing)} missing below highest accepted {highest})."
+				),
+				what_to_do=(
+					"Ask the cashier for the missing till receipt number(s), check the till's "
+					"outbox, then add a note explaining the gap."
+				),
+				pos_profile=device.pos_profile,
+				device=device.name,
+				till_receipt_no=f"{code}-{start:06d}" if start == end else None,
+				details={
+					"missing": missing,
+					"start": start,
+					"end": end,
+					"highest_seq_accepted": highest,
+				},
+				dedupe_key=f"gap:{device.name}:{start}-{end}",
+			)
+
+
+def detect_long_unsynced() -> None:
+	"""Raise `long_unsynced` for device sessions whose oldest waiting sale is > 2 h old."""
+	cutoff = now_datetime() - timedelta(hours=LONG_UNSYNCED_HOURS)
+	sessions = frappe.get_all(
+		"POS Device Session",
+		filters={"oldest_waiting": ["<", cutoff]},
+		fields=[
+			"name",
+			"device",
+			"opening_entry",
+			"last_seen",
+			"oldest_waiting",
+			"waiting_count",
+			"waiting_amount",
+		],
+	)
+	for session in sessions:
+		device = _device_info(session.device)
+		code = device.get("code") or session.device
+		count = cint(session.waiting_count)
+		amount = flt(session.waiting_amount)
+		warnings.raise_warning(
+			"long_unsynced",
+			message=(
+				f"Till {code} has been waiting to sync since {session.oldest_waiting} "
+				f"({count} sale(s), {amount})."
+			),
+			what_to_do=(
+				"Check the till is powered on and connected to the internet; sales send by themselves."
+			),
+			pos_profile=device.get("pos_profile"),
+			device=session.device,
+			amount=amount,
+			details={
+				"opening_entry": session.opening_entry,
+				"waiting_count": count,
+				"waiting_amount": amount,
+				"oldest_waiting": str(session.oldest_waiting or "") or None,
+				"last_seen": str(session.last_seen or "") or None,
+			},
+			dedupe_key=f"unsynced:{session.device}:{session.opening_entry}",
+		)
+
+
+def send_digest() -> None:
+	"""Auto-close stale information warnings and email a grouped daily digest."""
+	now = now_datetime()
+	cutoff = now - timedelta(days=DIGEST_AUTO_CLOSE_DAYS)
+	stale = frappe.get_all(
+		"POS Sync Warning",
+		filters={"severity": "information", "status": "open", "creation": ["<", cutoff]},
+		pluck="name",
+	)
+	for name in stale:
+		frappe.db.set_value(
+			"POS Sync Warning",
+			name,
+			{
+				"status": "checked",
+				"note": AUTO_CLOSE_NOTE,
+				"resolved_by": "Administrator",
+				"resolved_at": now,
+			},
+			update_modified=False,
+		)
+
+	recipients = warnings.alert_recipients()
+	if not recipients:
+		return
+
+	open_warnings = frappe.get_all(
+		"POS Sync Warning",
+		filters={"severity": "information", "status": "open"},
+		fields=[
+			"name",
+			"warning_type",
+			"pos_profile",
+			"device",
+			"amount",
+			"till_receipt_no",
+			"message",
+			"creation",
+		],
+		order_by="warning_type asc, pos_profile asc, creation asc",
+	)
+	if not open_warnings:
+		return
+
+	groups: dict[str, dict[str, list]] = {}
+	for row in open_warnings:
+		groups.setdefault(row.warning_type, {}).setdefault(row.pos_profile or "—", []).append(row)
+
+	parts = ["<p>Open POS sync warnings (information):</p>"]
+	for warning_type in sorted(groups):
+		parts.append(f"<h3>{escape(warning_type)}</h3>")
+		for pos_profile in sorted(groups[warning_type]):
+			parts.append(f"<h4>{escape(pos_profile)}</h4><ul>")
+			for row in groups[warning_type][pos_profile]:
+				receipt = f" ({row.till_receipt_no})" if row.till_receipt_no else ""
+				parts.append(f"<li>{escape(row.name)}{escape(receipt)}: {escape(row.message or '')}</li>")
+			parts.append("</ul>")
+
+	frappe.sendmail(
+		recipients=recipients,
+		subject="[POS] Daily sync warning digest",
+		message="".join(parts),
+		now=False,
+	)
+
+
+def alert_blocked_closings() -> None:
+	"""Alert on closings blocked by tills that went silent (completed in the closing-gate task)."""
+	return None

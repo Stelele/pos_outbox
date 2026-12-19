@@ -121,6 +121,16 @@ def heartbeat(
 
 	stored_seq = cint(device_doc.highest_seq_created)
 	if highest_seq_created < stored_seq:
+		last_session = (
+			frappe.db.get_value(
+				"POS Device Session",
+				{"device": device},
+				["opening_entry", "waiting_count", "waiting_amount", "last_seen"],
+				as_dict=True,
+				order_by="last_seen desc",
+			)
+			or {}
+		)
 		warnings.raise_warning(
 			"till_wiped",
 			message=(
@@ -130,7 +140,16 @@ def heartbeat(
 			what_to_do="Check the till for lost sales or a cleared browser cache.",
 			device=device,
 			pos_profile=device_doc.pos_profile,
-			details={"reported": highest_seq_created, "stored": stored_seq},
+			amount=flt(last_session.get("waiting_amount")),
+			details={
+				"reported": highest_seq_created,
+				"stored": stored_seq,
+				"waiting_count": cint(last_session.get("waiting_count")),
+				"waiting_amount": flt(last_session.get("waiting_amount")),
+				"last_seen": str(last_session.get("last_seen") or "") or None,
+				"opening_entry": last_session.get("opening_entry"),
+			},
+			dedupe_key=f"till_wiped:{device}",
 		)
 	highest_seq_created = max(stored_seq, highest_seq_created)
 

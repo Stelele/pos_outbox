@@ -55,18 +55,38 @@ class TestVoid(IngestFixtureBed):
 		frappe.db.commit()
 
 		void = self.make_void(sale["uuid"], seq=2)
-		with patch("pos_outbox.warnings.raise_warning") as warn:
-			void_result = ingest_one(void, self.device, interactive=False)
+		void_result = ingest_one(void, self.device, interactive=False)
 
 		self.assertEqual(void_result["status"], "accepted")
 		self.assertIsNone(void_result["invoice"])
 		invoice = frappe.get_doc("POS Invoice", sale_result["invoice"])
 		self.assertEqual(invoice.docstatus, 1)
 		self.assertEqual(frappe.db.get_value("POS Outbox Entry", sale["uuid"], "status"), "accepted")
-		void_warnings = [
-			call for call in warn.call_args_list if call.args and call.args[0] == "void_after_ingest"
-		]
-		self.assertEqual(len(void_warnings), 1)
+		rows = frappe.get_all(
+			"POS Sync Warning",
+			filters={
+				"warning_type": "void_after_ingest",
+				"outbox_entry": sale["uuid"],
+				"device": self.device_name,
+			},
+			fields=[
+				"name",
+				"severity",
+				"pos_invoice",
+				"pos_profile",
+				"cashier",
+				"amount",
+				"dedupe_key",
+			],
+		)
+		self.assertEqual(len(rows), 1)
+		self.assertEqual(frappe.db.get_value("POS Outbox Entry", sale["uuid"], "warning"), rows[0].name)
+		self.assertEqual(rows[0].severity, "money_at_risk")
+		self.assertEqual(rows[0].pos_invoice, sale_result["invoice"])
+		self.assertEqual(rows[0].pos_profile, self.profile.name)
+		self.assertEqual(rows[0].cashier, self.cashier)
+		self.assertAlmostEqual(rows[0].amount, 100.0, places=2)
+		self.assertEqual(rows[0].dedupe_key, f"void_after_ingest:{sale['uuid']}")
 
 	def test_void_cross_profile_target_is_held(self):
 		sale = self.make_entry(seq=1)

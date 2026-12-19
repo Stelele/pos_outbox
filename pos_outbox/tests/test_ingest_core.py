@@ -78,6 +78,17 @@ class TestIngestCore(IngestFixtureBed):
 		self.assertIn("seq", (second["message"] or "").lower())
 		self.assertEqual(frappe.db.count("POS Invoice", {"pos_outbox_id": second_entry["uuid"]}), 0)
 		self.assertEqual(frappe.db.count("POS Invoice", {"pos_outbox_id": first_entry["uuid"]}), 1)
+		warnings = frappe.get_all(
+			"POS Sync Warning",
+			filters={"warning_type": "seq_reuse", "device": self.device_name},
+			fields=["name", "severity", "dedupe_key", "outbox_entry", "till_receipt_no", "pos_profile"],
+		)
+		self.assertEqual(len(warnings), 1)
+		self.assertEqual(warnings[0].severity, "money_at_risk")
+		self.assertEqual(warnings[0].dedupe_key, f"seq_reuse:{self.device_name}:1")
+		self.assertIsNone(warnings[0].outbox_entry)
+		self.assertEqual(warnings[0].till_receipt_no, f"{self.registration['code']}-000001")
+		self.assertEqual(warnings[0].pos_profile, self.profile.name)
 
 	def test_owner_is_entry_user(self):
 		entry = self.make_entry(seq=1)
@@ -113,28 +124,32 @@ class TestIngestCore(IngestFixtureBed):
 		payload = self.snapshot(payments=[("Cash", 150)])
 		entry = self.make_entry(seq=1, payload=payload)
 
-		with patch("pos_outbox.warnings.raise_warning") as warn:
-			result = ingest_one(entry, self.device, interactive=True)
+		result = ingest_one(entry, self.device, interactive=True)
 
 		self.assertEqual(result["status"], "rejected")
 		self.assertIn("does not match", result["message"] or "")
 		self.assertIsNone(result["invoice"])
-		warn.assert_not_called()
-		if frappe.db.table_exists("POS Sync Warning"):
-			self.assertEqual(frappe.db.count("POS Sync Warning"), 0)
+		self.assertEqual(frappe.db.count("POS Sync Warning", {"device": self.device_name}), 0)
 		self.assertEqual(frappe.db.count("POS Invoice", {"pos_outbox_id": entry["uuid"]}), 0)
 
 	def test_non_interactive_validation_holds(self):
 		payload = self.snapshot(payments=[("Cash", 150)])
 		entry = self.make_entry(seq=1, payload=payload)
 
-		with patch("pos_outbox.warnings.raise_warning") as warn:
-			result = ingest_one(entry, self.device, interactive=False)
+		result = ingest_one(entry, self.device, interactive=False)
 
 		self.assertEqual(result["status"], "held")
 		self.assertIn("does not match", result["message"] or "")
 		self.assertIsNone(result["invoice"])
-		self.assertTrue(any(call.args and call.args[0] == "held" for call in warn.call_args_list))
+		rows = frappe.get_all(
+			"POS Sync Warning",
+			filters={"warning_type": "held", "device": self.device_name, "outbox_entry": entry["uuid"]},
+			fields=["name", "severity", "message"],
+		)
+		self.assertEqual(len(rows), 1)
+		self.assertEqual(rows[0].severity, "money_at_risk")
+		self.assertIn("does not match", rows[0].message or "")
+		self.assertEqual(frappe.db.get_value("POS Outbox Entry", entry["uuid"], "warning"), rows[0].name)
 		self.assertEqual(frappe.db.count("POS Invoice", {"pos_outbox_id": entry["uuid"]}), 0)
 		row = frappe.db.get_value("POS Outbox Entry", entry["uuid"], ["status", "message"], as_dict=True)
 		self.assertEqual(row.status, "held")

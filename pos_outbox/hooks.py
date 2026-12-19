@@ -190,6 +190,19 @@ doc_events = {
 # 	],
 # }
 
+scheduler_events = {
+	"cron": {
+		"*/10 * * * *": [
+			"pos_outbox.tasks.detect_seq_gaps",
+			"pos_outbox.tasks.detect_long_unsynced",
+			"pos_outbox.tasks.alert_blocked_closings",
+		],
+	},
+	"daily": [
+		"pos_outbox.tasks.send_digest",
+	],
+}
+
 # Testing
 # -------
 

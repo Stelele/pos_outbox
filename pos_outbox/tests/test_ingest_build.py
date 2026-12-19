@@ -1,5 +1,5 @@
 import copy
-from unittest.mock import patch
+import json
 
 import frappe
 from erpnext.accounts.doctype.pos_closing_entry.pos_closing_entry import make_closing_entry_from_opening
@@ -84,13 +84,24 @@ class TestIngestBuild(IngestFixtureBed):
 
 		held_payload = copy.deepcopy(undercharged_payload)
 		held_entry = self.make_entry(seq=2, payload=held_payload, mode="online")
-		with patch("pos_outbox.warnings.raise_warning") as warn:
-			held_result = ingest_one(held_entry, self.device, interactive=False)
+		held_result = ingest_one(held_entry, self.device, interactive=False)
 		self.assertEqual(held_result["status"], "held")
 		self.assertIn("Price change not allowed", held_result["message"] or "")
-		rule_calls = [call for call in warn.call_args_list if call.args and call.args[0] == "rule_violation"]
-		self.assertEqual(len(rule_calls), 1)
-		self.assertAlmostEqual(rule_calls[0].kwargs["amount"], 20.0)
+		rows = frappe.get_all(
+			"POS Sync Warning",
+			filters={"device": self.device_name, "outbox_entry": held_entry["uuid"]},
+			fields=["name", "warning_type", "severity", "amount", "details"],
+		)
+		self.assertEqual(sorted(row.warning_type for row in rows), ["held", "rule_violation"])
+		rule_rows = [row for row in rows if row.warning_type == "rule_violation"]
+		self.assertEqual(len(rule_rows), 1)
+		self.assertEqual(rule_rows[0].severity, "money_at_risk")
+		self.assertAlmostEqual(rule_rows[0].amount, 20.0, places=2)
+		details = rule_rows[0].details
+		if isinstance(details, str):
+			details = json.loads(details)
+		self.assertAlmostEqual(details["undercharge"], 20.0, places=2)
+		self.assertIsNotNone(frappe.db.get_value("POS Outbox Entry", held_entry["uuid"], "warning"))
 		self.assertEqual(frappe.db.count("POS Invoice", {"pos_outbox_id": held_entry["uuid"]}), 0)
 
 	def test_fields_no_copy_on_return(self):
