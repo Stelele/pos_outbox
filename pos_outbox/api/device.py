@@ -26,6 +26,17 @@ def _next_code(company: str) -> str:
 	return f"T{highest + 1}"
 
 
+def _require_staff_user() -> None:
+	user = frappe.session.user
+	if not user or user == "Guest":
+		frappe.throw("Only staff users can register a POS till device.", frappe.PermissionError)
+	if user == "Administrator":
+		return
+	user_row = frappe.db.get_value("User", user, ["enabled", "user_type"], as_dict=True)
+	if not user_row or not cint(user_row.enabled) or user_row.user_type != "System User":
+		frappe.throw("Only active staff users can register a POS till device.", frappe.PermissionError)
+
+
 @frappe.whitelist()
 def register_device(device_uuid: str, pos_profile: str, user_agent: str) -> dict:
 	"""Register a till device (idempotent per client device UUID).
@@ -34,6 +45,7 @@ def register_device(device_uuid: str, pos_profile: str, user_agent: str) -> dict
 	retired devices keep their code so codes are never reused. Every call rotates
 	the device secret.
 	"""
+	_require_staff_user()
 	pos_profile = (pos_profile or "").strip()
 	company = frappe.db.get_value("POS Profile", pos_profile, "company")
 	if not company:
@@ -49,6 +61,17 @@ def register_device(device_uuid: str, pos_profile: str, user_agent: str) -> dict
 		doc.user_agent = user_agent
 		doc.registered_by = frappe.session.user
 		doc.save(ignore_permissions=True)
+		warnings.raise_warning(
+			"device_clone",
+			message=f"Device {doc.code} re-registered and its secret was rotated.",
+			what_to_do=(
+				"Confirm this till was intentionally re-registered; check whether its browser "
+				"profile was copied, wiped or restored from a backup."
+			),
+			device=device_uuid,
+			pos_profile=doc.pos_profile or pos_profile,
+			dedupe_key=f"device_reregister:{device_uuid}",
+		)
 	else:
 		doc = frappe.get_doc(
 			{

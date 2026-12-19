@@ -71,6 +71,61 @@ class TestDevice(OutboxFixtureBed):
 		self.assertNotEqual(second["secret"], first["secret"])
 		self.assertEqual(frappe.db.count("POS Till Device", {"name": device_uuid}), 1)
 
+	def test_reregister_existing_device_raises_device_clone_warning(self):
+		device_uuid = self._new_uuid()
+		first = self._register(device_uuid, user_agent="browser-one")
+		self.assertEqual(
+			frappe.db.count(
+				"POS Sync Warning", {"warning_type": "device_clone", "device": device_uuid}
+			),
+			0,
+		)
+
+		second = self._register(device_uuid, user_agent="browser-two")
+
+		self.assertEqual(second["device"], first["device"])
+		self.assertEqual(second["code"], first["code"])
+		self.assertNotEqual(second["secret"], first["secret"])
+		rows = frappe.get_all(
+			"POS Sync Warning",
+			filters={"warning_type": "device_clone", "device": device_uuid},
+			fields=["name", "severity", "pos_profile", "message", "what_to_do"],
+		)
+		self.assertEqual(len(rows), 1)
+		self.assertEqual(rows[0].severity, "money_at_risk")
+		self.assertEqual(rows[0].pos_profile, self.profile.name)
+		self.assertTrue(rows[0].message)
+		self.assertTrue(rows[0].what_to_do)
+
+	def test_register_device_rejects_guest_and_website_users(self):
+		previous_user = frappe.session.user
+		try:
+			frappe.session.user = "Guest"
+			with self.assertRaises(frappe.PermissionError):
+				self._register(self._new_uuid())
+
+			website_user = frappe.get_doc(
+				{
+					"doctype": "User",
+					"email": f"pos_outbox_website_{uuid.uuid4().hex[:10]}@example.com",
+					"first_name": "Website User",
+				}
+			).insert(ignore_permissions=True)
+			self.addCleanup(
+				frappe.delete_doc,
+				"User",
+				website_user.name,
+				ignore_permissions=True,
+				force=True,
+			)
+			self.assertEqual(website_user.user_type, "Website User")
+
+			frappe.session.user = website_user.name
+			with self.assertRaises(frappe.PermissionError):
+				self._register(self._new_uuid())
+		finally:
+			frappe.session.user = previous_user
+
 	def test_codes_never_reused(self):
 		start = self._next_code_number()
 		first = self._register(self._new_uuid())

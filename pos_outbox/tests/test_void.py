@@ -3,19 +3,22 @@ import uuid
 from unittest.mock import patch
 
 import frappe
-from frappe.utils import now_datetime
+from frappe.utils import add_to_date, now_datetime
 
 from pos_outbox.ingest.core import ingest_one
 from pos_outbox.tests.ingest_bed import IngestFixtureBed
 
 
 class TestVoid(IngestFixtureBed):
-	def make_void(self, target_uuid, seq=2, **overrides):
-		return self.make_entry(seq=seq, payload={"voids": target_uuid}, kind="void", **overrides)
+	def make_void(self, target_uuid, seq=2, target_seq=None, **overrides):
+		payload = {"voids": target_uuid}
+		if target_seq is not None:
+			payload["seq"] = target_seq
+		return self.make_entry(seq=seq, payload=payload, kind="void", **overrides)
 
 	def test_void_before_ingest_blocks_original(self):
 		sale = self.make_entry(seq=1)
-		void = self.make_void(sale["uuid"], seq=2)
+		void = self.make_void(sale["uuid"], seq=2, target_seq=sale["seq"])
 
 		void_result = ingest_one(void, self.device, interactive=False)
 
@@ -30,12 +33,45 @@ class TestVoid(IngestFixtureBed):
 		self.assertEqual(frappe.db.count("POS Invoice", {"pos_outbox_id": sale["uuid"]}), 0)
 		self.assertEqual(frappe.db.count("POS Invoice", {"pos_outbox_id": void["uuid"]}), 0)
 
+	def test_void_before_ingest_does_not_report_seq_gap(self):
+		from pos_outbox import tasks
+
+		sale = self.make_entry(seq=1)
+		void = self.make_void(sale["uuid"], seq=2, target_seq=sale["seq"])
+		void_result = ingest_one(void, self.device, interactive=False)
+		self.assertEqual(void_result["status"], "accepted")
+
+		tombstone = frappe.db.get_value(
+			"POS Outbox Entry", sale["uuid"], ["status", "seq"], as_dict=True
+		)
+		self.assertEqual(tombstone.status, "voided")
+		self.assertEqual(tombstone.seq, sale["seq"])
+
+		# Age both rows past the 30-minute grace period so a missing sale seq
+		# would be reported as a money-at-risk seq_gap if the tombstone were
+		# stamped with a synthetic negative seq instead of the real one.
+		old = add_to_date(now_datetime(), minutes=-45)
+		frappe.db.sql(
+			"""update `tabPOS Outbox Entry`
+			   set creation=%s, modified=%s
+			   where device=%s and name in (%s, %s)""",
+			(old, old, self.device_name, sale["uuid"], void["uuid"]),
+		)
+		tasks.detect_seq_gaps()
+
+		self.assertEqual(
+			frappe.db.count(
+				"POS Sync Warning", {"warning_type": "seq_gap", "device": self.device_name}
+			),
+			0,
+		)
+
 	def test_void_after_ingest_cancels_invoice(self):
 		sale = self.make_entry(seq=1)
 		sale_result = ingest_one(sale, self.device, interactive=False)
 		self.assertEqual(sale_result["status"], "accepted")
 
-		void = self.make_void(sale["uuid"], seq=2)
+		void = self.make_void(sale["uuid"], seq=2, target_seq=sale["seq"])
 		void_result = ingest_one(void, self.device, interactive=False)
 
 		self.assertEqual(void_result["status"], "accepted")
@@ -54,7 +90,7 @@ class TestVoid(IngestFixtureBed):
 		frappe.db.set_value("POS Opening Entry", self.opening, "status", "Closed")
 		frappe.db.commit()
 
-		void = self.make_void(sale["uuid"], seq=2)
+		void = self.make_void(sale["uuid"], seq=2, target_seq=sale["seq"])
 		void_result = ingest_one(void, self.device, interactive=False)
 
 		self.assertEqual(void_result["status"], "accepted")
@@ -97,7 +133,7 @@ class TestVoid(IngestFixtureBed):
 		frappe.db.set_value("POS Outbox Entry", sale["uuid"], "pos_profile", other_profile.name)
 		frappe.db.commit()
 
-		void = self.make_void(sale["uuid"], seq=2)
+		void = self.make_void(sale["uuid"], seq=2, target_seq=sale["seq"])
 		result = ingest_one(void, self.device, interactive=False)
 
 		self.assertEqual(result["status"], "held")
@@ -115,9 +151,10 @@ class TestVoid(IngestFixtureBed):
 
 	def test_concurrent_void_tombstones_do_not_collide(self):
 		targets = [str(uuid.uuid4()), str(uuid.uuid4())]
+		target_seqs = [100, 101]
 		voids = [
-			self.make_void(targets[0], seq=1),
-			self.make_void(targets[1], seq=2),
+			self.make_void(targets[0], seq=1, target_seq=target_seqs[0]),
+			self.make_void(targets[1], seq=2, target_seq=target_seqs[1]),
 		]
 		frappe.db.commit()
 
@@ -158,16 +195,16 @@ class TestVoid(IngestFixtureBed):
 			frappe.db.get_value("POS Outbox Entry", target, ["status", "seq"], as_dict=True)
 			for target in targets
 		]
-		for row in rows:
+		for row, target_seq in zip(rows, target_seqs):
 			self.assertEqual(row.status, "voided")
-			self.assertLess(row.seq, 0)
+			self.assertEqual(row.seq, target_seq)
 		self.assertNotEqual(rows[0].seq, rows[1].seq)
 
 	def test_void_target_insert_race_rereads_existing_target(self):
 		from pos_outbox.ingest import core as ingest_core
 
 		target_uuid = str(uuid.uuid4())
-		void = self.make_void(target_uuid, seq=1)
+		void = self.make_void(target_uuid, seq=1, target_seq=2)
 		frappe.db.commit()
 		original_insert = ingest_core._insert_voided_target
 

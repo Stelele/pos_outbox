@@ -20,7 +20,7 @@ def _errno(exc: BaseException) -> int | None:
 		if code is not None:
 			try:
 				return int(code)
-			except TypeError, ValueError:
+			except (TypeError, ValueError):
 				pass
 		current = current.__cause__ or current.__context__
 	return None

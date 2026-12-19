@@ -38,7 +38,7 @@ def _db_errno(exc):
 		if code is not None:
 			try:
 				return int(code)
-			except TypeError, ValueError:
+			except (TypeError, ValueError):
 				pass
 		current = current.__cause__ or current.__context__
 	return None
@@ -300,21 +300,12 @@ def _void_target_uuid(entry):
 
 def _insert_voided_target(target_uuid, entry, user):
 	now = now_datetime()
-	# Serialize tombstone seq allocation per device so concurrent voids for
-	# different unseen targets cannot compute the same negative seq.
-	frappe.db.sql(
-		"select name from `tabPOS Till Device` where name=%s for update",
-		(entry.get("device"),),
-	)
-	existing_min = cint(
-		frappe.db.sql(
-			f"select coalesce(min(seq), 0) from {_ENTRY_TABLE} where device=%s",
-			(entry.get("device"),),
-		)[0][0]
-	)
-	# Real entries have positive seqs; negative seqs keep placeholders clear of
-	# the unique (device, seq) index.
-	seq = min(existing_min, 0) - 1
+	# The tombstone is the voided sale's own row (named by target_uuid), so it
+	# must carry that sale's real seq from the void payload; a synthetic seq
+	# would leave a permanent false seq_gap.
+	seq = cint(_payload_dict(entry).get("seq"))
+	if seq <= 0:
+		frappe.throw("Void entry payload must contain the positive seq of the entry it voids.")
 	frappe.db.sql(
 		f"""insert into {_ENTRY_TABLE}
 		(`name`, `creation`, `modified`, `modified_by`, `owner`, `docstatus`, `idx`,

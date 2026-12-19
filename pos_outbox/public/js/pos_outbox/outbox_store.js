@@ -235,7 +235,9 @@ export class Outbox {
 	}
 
 	async commitVoid(uuid) {
-		const payload = { voids: uuid };
+		const targetEntry = await this.getEntry(uuid);
+		if (!targetEntry) throw new Error("void_target_not_found");
+		const payload = { voids: uuid, seq: targetEntry.seq };
 		const payload_hash = await payloadHash(payload);
 		const entryUuid = newId();
 		return runTransaction(

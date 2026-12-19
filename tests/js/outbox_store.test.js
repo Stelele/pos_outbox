@@ -294,8 +294,10 @@ describe("Outbox store", () => {
 		expect(voidEntry.seq).toBe(2);
 		expect(voidEntry.till_receipt_no).toBe("T1-000002");
 		expect(voidEntry.kind).toBe("void");
-		expect(voidEntry.payload).toEqual({ voids: target.uuid });
-		expect(voidEntry.payload_hash).toBe(await payloadHash({ voids: target.uuid }));
+		expect(voidEntry.payload).toEqual({ voids: target.uuid, seq: target.seq });
+		expect(voidEntry.payload_hash).toBe(
+			await payloadHash({ voids: target.uuid, seq: target.seq }),
+		);
 		expect(voidEntry).toMatchObject({
 			device: "dev-1",
 			status: "pending",
