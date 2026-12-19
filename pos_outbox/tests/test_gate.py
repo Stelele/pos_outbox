@@ -52,6 +52,14 @@ class TestGate(IngestFixtureBed):
 			frappe.db.get_value("POS Opening Entry", self.opening, "outbox_closing_requested_at")
 		)
 
+	def test_request_close_survives_rollback(self):
+		gate.request_close(self.opening)
+		frappe.db.rollback()
+
+		self.assertTrue(
+			frappe.db.get_value("POS Opening Entry", self.opening, "outbox_closing_requested_at")
+		)
+
 	def test_waiting_blocks_close(self):
 		self._heartbeat(waiting_count=2, waiting_amount=200.0, highest_seq_created=2)
 

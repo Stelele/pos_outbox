@@ -38,6 +38,7 @@ def request_close(opening_entry: str) -> None:
 		now(),
 		update_modified=False,
 	)
+	frappe.db.commit()
 
 
 def check_closing(opening_entry: str) -> dict:
