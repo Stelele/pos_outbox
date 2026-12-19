@@ -10,6 +10,8 @@ app_license = "mit"
 
 required_apps = ["erpnext"]
 
+app_include_js = "pos_outbox.bundle.js"
+
 # Each item in the list will be shown as an app in the apps page
 # add_to_apps_screen = [
 # 	{

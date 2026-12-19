@@ -82,7 +82,13 @@ class TestDevice(OutboxFixtureBed):
 		third = self._register(self._new_uuid())
 
 		self.assertEqual(third["code"], f"T{start + 2}")
-		self.assertEqual(frappe.db.count("POS Till Device", {"code": third["code"]}), 1)
+		self.assertEqual(
+			frappe.db.count(
+				"POS Till Device",
+				{"company": self.profile.company, "code": third["code"]},
+			),
+			1,
+		)
 
 	def test_two_companies_both_get_t1(self):
 		second_company = "_Test Company 1"

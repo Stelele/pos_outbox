@@ -10,6 +10,10 @@
  * Every sale commit is one readwrite transaction over meta, entries and cart with
  * { durability: "strict" }; it resolves only on tx.oncomplete, and rejects on any
  * error/abort/QuotaExceededError without touching the cart, the entry or next_seq.
+ *
+ * All transaction work is callback-driven (requests are chained synchronously
+ * inside onsuccess handlers) so Firefox never sees an inactive transaction
+ * between awaits.
  */
 
 import { payloadHash } from "./canonical.js";
@@ -18,16 +22,8 @@ import { newId } from "./uuid.js";
 const DB_VERSION = 1;
 const FINAL_STATUSES = new Set(["accepted", "rejected", "held", "voided", "duplicate_payload"]);
 const SALES_STORES = ["meta", "entries", "cart"];
-const COMMIT_STORES = ["meta", "entries"];
 
-function requestToPromise(request) {
-	return new Promise((resolve, reject) => {
-		request.onsuccess = () => resolve(request.result);
-		request.onerror = () => reject(request.error);
-	});
-}
-
-function runTransaction(db, stores, mode, options, work) {
+function runTransaction(db, stores, mode, options, setup) {
 	return new Promise((resolve, reject) => {
 		let tx;
 		try {
@@ -47,6 +43,16 @@ function runTransaction(db, stores, mode, options, work) {
 			reject(err);
 		};
 
+		const fail = (err) => {
+			if (err !== undefined && failure === null) failure = err;
+			if (settled) return;
+			try {
+				tx.abort();
+			} catch (abortErr) {
+				rejectOnce(failure ?? abortErr);
+			}
+		};
+
 		tx.oncomplete = () => {
 			if (settled) return;
 			settled = true;
@@ -58,20 +64,20 @@ function runTransaction(db, stores, mode, options, work) {
 			);
 		};
 		tx.onerror = () => {
-			failure = failure ?? tx.error ?? null;
+			if (failure === null) failure = tx.error ?? null;
 		};
 
-		(async () => {
-			result = await work(tx);
-		})().catch((err) => {
-			failure = failure ?? err;
-			try {
-				tx.abort();
-			} catch (abortErr) {
-				// The transaction already finished on its own; surface the original error.
-				rejectOnce(failure ?? abortErr);
-			}
-		});
+		try {
+			setup(
+				tx,
+				(value) => {
+					result = value;
+				},
+				fail,
+			);
+		} catch (err) {
+			fail(err);
+		}
 	});
 }
 
@@ -100,29 +106,55 @@ export class Outbox {
 	}
 
 	async setDevice(device = {}) {
-		await runTransaction(this._db, ["meta"], "readwrite", undefined, async (tx) => {
+		await runTransaction(this._db, ["meta"], "readwrite", undefined, (tx, setResult, fail) => {
 			const store = tx.objectStore("meta");
-			const existing = (await requestToPromise(store.get("device"))) || {};
-			const record = {
-				key: "device",
-				uuid: device.uuid ?? device.device ?? existing.uuid ?? null,
-				code: device.code ?? existing.code ?? null,
-				secret: device.secret ?? existing.secret ?? null,
+			const deviceReq = store.get("device");
+			const seqReq = store.get("next_seq");
+			let existing = {};
+			let seq = null;
+			let ready = 0;
+			const proceed = () => {
+				ready += 1;
+				if (ready < 2) return;
+				try {
+					const record = {
+						key: "device",
+						uuid: device.uuid ?? device.device ?? existing.uuid ?? null,
+						code: device.code ?? existing.code ?? null,
+						secret: device.secret ?? existing.secret ?? null,
+					};
+					if (!record.uuid || !record.code) {
+						throw new Error("outbox_device_not_configured");
+					}
+					store.put(record);
+					if (!seq) store.put({ key: "next_seq", value: 1 });
+					setResult(undefined);
+				} catch (err) {
+					fail(err);
+				}
 			};
-			if (!record.uuid || !record.code) {
-				throw new Error("outbox_device_not_configured");
-			}
-			store.put(record);
-			const seq = await requestToPromise(store.get("next_seq"));
-			if (!seq) store.put({ key: "next_seq", value: 1 });
+			deviceReq.onsuccess = () => {
+				existing = deviceReq.result || {};
+				proceed();
+			};
+			seqReq.onsuccess = () => {
+				seq = seqReq.result;
+				proceed();
+			};
 		});
 	}
 
 	async getDevice() {
-		return runTransaction(this._db, ["meta"], "readonly", undefined, async (tx) => {
-			const record = await requestToPromise(tx.objectStore("meta").get("device"));
-			if (!record) return null;
-			return { uuid: record.uuid, code: record.code, secret: record.secret };
+		return runTransaction(this._db, ["meta"], "readonly", undefined, (tx, setResult) => {
+			const request = tx.objectStore("meta").get("device");
+			request.onsuccess = () => {
+				const record = request.result;
+				setResult(
+					record
+						? { uuid: record.uuid, code: record.code, secret: record.secret }
+						: null,
+				);
+			};
 		});
 	}
 
@@ -139,36 +171,64 @@ export class Outbox {
 		try {
 			const payload_hash = await payloadHash(payload);
 			const uuid = newId();
-			return await this._writeEntry(SALES_STORES, async (tx, metaStore, entriesStore) => {
-				const device = await requestToPromise(metaStore.get("device"));
-				if (!device?.uuid || !device?.code) throw new Error("outbox_device_not_configured");
-				const seqRecord = await requestToPromise(metaStore.get("next_seq"));
-				const seq = nextSeqOf(seqRecord);
+			return await runTransaction(
+				this._db,
+				SALES_STORES,
+				"readwrite",
+				{ durability: "strict" },
+				(tx, setResult, fail) => {
+					const metaStore = tx.objectStore("meta");
+					const entriesStore = tx.objectStore("entries");
+					const deviceReq = metaStore.get("device");
+					const seqReq = metaStore.get("next_seq");
+					let device = null;
+					let seqRecord = null;
+					let ready = 0;
+					const proceed = () => {
+						ready += 1;
+						if (ready < 2) return;
+						try {
+							if (!device?.uuid || !device?.code) {
+								throw new Error("outbox_device_not_configured");
+							}
+							const seq = nextSeqOf(seqRecord);
+							const entry = {
+								uuid,
+								device: device.uuid,
+								seq,
+								till_receipt_no: receiptNo(device.code, seq),
+								user,
+								opening_entry,
+								pos_profile,
+								schema_version: 1,
+								payload_hash,
+								payload,
+								mode,
+								sale_time,
+								kind: "sale",
+								status: "pending",
+								created_at: new Date().toISOString(),
+							};
 
-				const entry = {
-					uuid,
-					device: device.uuid,
-					seq,
-					till_receipt_no: receiptNo(device.code, seq),
-					user,
-					opening_entry,
-					pos_profile,
-					schema_version: 1,
-					payload_hash,
-					payload,
-					mode,
-					sale_time,
-					kind: "sale",
-					status: "pending",
-					created_at: new Date().toISOString(),
-				};
-
-				entriesStore.put(entry);
-				metaStore.put({ key: "next_seq", value: seq + 1 });
-				// Same transaction as the entry write (R2-M8): a reload can never re-sell.
-				tx.objectStore("cart").delete("current");
-				return entry;
-			});
+							entriesStore.put(entry);
+							metaStore.put({ key: "next_seq", value: seq + 1 });
+							// Same transaction as the entry write (R2-M8): a reload can never re-sell.
+							tx.objectStore("cart").delete("current");
+							setResult(entry);
+						} catch (err) {
+							fail(err);
+						}
+					};
+					deviceReq.onsuccess = () => {
+						device = deviceReq.result;
+						proceed();
+					};
+					seqReq.onsuccess = () => {
+						seqRecord = seqReq.result;
+						proceed();
+					};
+				},
+			);
 		} finally {
 			this._commitInFlight = false;
 		}
@@ -178,55 +238,88 @@ export class Outbox {
 		const payload = { voids: uuid };
 		const payload_hash = await payloadHash(payload);
 		const entryUuid = newId();
-		return this._writeEntry(COMMIT_STORES, async (tx, metaStore, entriesStore) => {
-			const device = await requestToPromise(metaStore.get("device"));
-			if (!device?.uuid || !device?.code) throw new Error("outbox_device_not_configured");
-			const target = await requestToPromise(entriesStore.get(uuid));
-			if (!target) throw new Error("void_target_not_found");
-			const seqRecord = await requestToPromise(metaStore.get("next_seq"));
-			const seq = nextSeqOf(seqRecord);
+		return runTransaction(
+			this._db,
+			["meta", "entries"],
+			"readwrite",
+			{ durability: "strict" },
+			(tx, setResult, fail) => {
+				const metaStore = tx.objectStore("meta");
+				const entriesStore = tx.objectStore("entries");
+				const deviceReq = metaStore.get("device");
+				const targetReq = entriesStore.get(uuid);
+				const seqReq = metaStore.get("next_seq");
+				let device = null;
+				let target = null;
+				let seqRecord = null;
+				let ready = 0;
+				const proceed = () => {
+					ready += 1;
+					if (ready < 3) return;
+					try {
+						if (!device?.uuid || !device?.code) {
+							throw new Error("outbox_device_not_configured");
+						}
+						if (!target) throw new Error("void_target_not_found");
+						const seq = nextSeqOf(seqRecord);
+						const entry = {
+							uuid: entryUuid,
+							device: device.uuid,
+							seq,
+							till_receipt_no: receiptNo(device.code, seq),
+							user: target.user,
+							opening_entry: target.opening_entry,
+							pos_profile: target.pos_profile,
+							schema_version: 1,
+							payload_hash,
+							payload,
+							mode: target.mode ?? "online",
+							sale_time: new Date().toISOString(),
+							kind: "void",
+							status: "pending",
+							created_at: new Date().toISOString(),
+						};
 
-			const entry = {
-				uuid: entryUuid,
-				device: device.uuid,
-				seq,
-				till_receipt_no: receiptNo(device.code, seq),
-				user: target.user,
-				opening_entry: target.opening_entry,
-				pos_profile: target.pos_profile,
-				schema_version: 1,
-				payload_hash,
-				payload,
-				mode: target.mode ?? "online",
-				sale_time: new Date().toISOString(),
-				kind: "void",
-				status: "pending",
-				created_at: new Date().toISOString(),
-			};
-
-			entriesStore.put(entry);
-			metaStore.put({ key: "next_seq", value: seq + 1 });
-			return entry;
-		});
-	}
-
-	_writeEntry(stores, build) {
-		return runTransaction(this._db, stores, "readwrite", { durability: "strict" }, (tx) => {
-			const metaStore = tx.objectStore("meta");
-			const entriesStore = tx.objectStore("entries");
-			return build(tx, metaStore, entriesStore);
-		});
-	}
-
-	async _allEntries() {
-		return runTransaction(this._db, ["entries"], "readonly", undefined, (tx) =>
-			requestToPromise(tx.objectStore("entries").getAll()),
+						entriesStore.put(entry);
+						metaStore.put({ key: "next_seq", value: seq + 1 });
+						setResult(entry);
+					} catch (err) {
+						fail(err);
+					}
+				};
+				deviceReq.onsuccess = () => {
+					device = deviceReq.result;
+					proceed();
+				};
+				targetReq.onsuccess = () => {
+					target = targetReq.result;
+					proceed();
+				};
+				seqReq.onsuccess = () => {
+					seqRecord = seqReq.result;
+					proceed();
+				};
+			},
 		);
 	}
 
+	async _allEntries() {
+		return runTransaction(this._db, ["entries"], "readonly", undefined, (tx, setResult) => {
+			const request = tx.objectStore("entries").getAll();
+			request.onsuccess = () => setResult(request.result || []);
+		});
+	}
+
 	async getEntry(uuid) {
-		const entry = await runTransaction(this._db, ["entries"], "readonly", undefined, (tx) =>
-			requestToPromise(tx.objectStore("entries").get(uuid)),
+		const entry = await runTransaction(
+			this._db,
+			["entries"],
+			"readonly",
+			undefined,
+			(tx, setResult) => {
+				const request = tx.objectStore("entries").get(uuid);
+				request.onsuccess = () => setResult(request.result ?? null);
+			},
 		);
 		return entry ?? null;
 	}
@@ -237,9 +330,10 @@ export class Outbox {
 			["entries"],
 			"readonly",
 			undefined,
-			(tx) => {
+			(tx, setResult) => {
 				const index = tx.objectStore("entries").index("status");
-				return requestToPromise(index.getAll(IDBKeyRange.only("pending")));
+				const request = index.getAll(IDBKeyRange.only("pending"));
+				request.onsuccess = () => setResult(request.result || []);
 			},
 		);
 		entries.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
@@ -250,17 +344,28 @@ export class Outbox {
 	async markResult(uuid, result) {
 		const status = typeof result === "string" ? result : result?.status;
 		if (!status || !FINAL_STATUSES.has(status)) return;
-		await runTransaction(this._db, ["entries"], "readwrite", undefined, async (tx) => {
+		await runTransaction(this._db, ["entries"], "readwrite", undefined, (tx, setResult, fail) => {
 			const store = tx.objectStore("entries");
-			const entry = await requestToPromise(store.get(uuid));
-			if (!entry) return;
-			entry.status = status;
-			if (result && typeof result === "object") {
-				if (result.invoice !== undefined) entry.pos_invoice = result.invoice ?? null;
-				if (result.message !== undefined) entry.message = result.message ?? null;
-				if (result.warning !== undefined) entry.warning = result.warning ?? null;
-			}
-			store.put(entry);
+			const getReq = store.get(uuid);
+			getReq.onsuccess = () => {
+				const entry = getReq.result;
+				if (!entry) {
+					setResult(undefined);
+					return;
+				}
+				try {
+					entry.status = status;
+					if (result && typeof result === "object") {
+						if (result.invoice !== undefined) entry.pos_invoice = result.invoice ?? null;
+						if (result.message !== undefined) entry.message = result.message ?? null;
+						if (result.warning !== undefined) entry.warning = result.warning ?? null;
+					}
+					store.put(entry);
+					setResult(undefined);
+				} catch (err) {
+					fail(err);
+				}
+			};
 		});
 	}
 
@@ -288,19 +393,31 @@ export class Outbox {
 	}
 
 	async saveCart(doc) {
-		await runTransaction(this._db, ["cart"], "readwrite", undefined, (tx) => {
-			const store = tx.objectStore("cart");
-			if (doc === null || doc === undefined) {
-				store.delete("current");
-				return;
+		await runTransaction(this._db, ["cart"], "readwrite", undefined, (tx, setResult, fail) => {
+			try {
+				const store = tx.objectStore("cart");
+				if (doc === null || doc === undefined) {
+					store.delete("current");
+				} else {
+					store.put({ key: "current", doc, saved_at: new Date().toISOString() });
+				}
+				setResult(undefined);
+			} catch (err) {
+				fail(err);
 			}
-			store.put({ key: "current", doc, saved_at: new Date().toISOString() });
 		});
 	}
 
 	async loadCart() {
-		const record = await runTransaction(this._db, ["cart"], "readonly", undefined, (tx) =>
-			requestToPromise(tx.objectStore("cart").get("current")),
+		const record = await runTransaction(
+			this._db,
+			["cart"],
+			"readonly",
+			undefined,
+			(tx, setResult) => {
+				const request = tx.objectStore("cart").get("current");
+				request.onsuccess = () => setResult(request.result);
+			},
 		);
 		return record ? record.doc : null;
 	}

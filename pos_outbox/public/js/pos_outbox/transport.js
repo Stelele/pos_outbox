@@ -19,6 +19,8 @@ export const READ_ALLOW_LIST = new Set([
 	"erpnext.selling.page.point_of_sale.point_of_sale.get_items",
 	"erpnext.selling.page.point_of_sale.point_of_sale.get_past_order_list",
 	"erpnext.stock.get_item_details.get_item_details",
+	"erpnext.stock.get_item_details.apply_price_list",
+	"erpnext.accounts.doctype.pricing_rule.pricing_rule.apply_pricing_rule",
 	"erpnext.accounts.doctype.pos_invoice.pos_invoice.get_stock_availability",
 	"frappe.client.get",
 	"frappe.client.get_value",
@@ -27,8 +29,9 @@ export const READ_ALLOW_LIST = new Set([
 ]);
 
 export const ITEM_METHODS = new Set([
-	"erpnext.selling.page.point_of_sale.point_of_sale.get_items",
 	"erpnext.stock.get_item_details.get_item_details",
+	"erpnext.stock.get_item_details.apply_price_list",
+	"erpnext.accounts.doctype.pricing_rule.pricing_rule.apply_pricing_rule",
 	"erpnext.accounts.doctype.pos_invoice.pos_invoice.get_stock_availability",
 	"run_doc_method",
 ]);
@@ -213,10 +216,36 @@ export function installTransport({
 		}
 	}
 
+	function holdServerCall() {
+		const req = frappe?.request;
+		if (!req || typeof req.ajax_count !== "number") return () => {};
+		req.ajax_count += 1;
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			req.ajax_count = Math.max(0, req.ajax_count - 1);
+			if (req.ajax_count === 0) {
+				const callbacks = req.waiting_for_ajax || [];
+				req.waiting_for_ajax = [];
+				for (const callback of callbacks) {
+					try {
+						callback();
+					} catch {
+						// A waiting callback must not break settlement.
+					}
+				}
+			}
+		};
+	}
+
 	function executeCall(callArgs) {
 		const { forwarded, method, docMethod, callback, error, always } = normalizeCall(callArgs);
 		const retryable = isAllowListed(allow, method, docMethod);
 		const timeoutMs = timeoutClassFor(method, docMethod, allow, timeoutConfig);
+		// Hold the server-call counter across retry gaps too, so
+		// frappe.after_server_call() cannot resolve between attempts.
+		const releaseServerCall = holdServerCall();
 
 		let callDone = false;
 		let cancelled = false;
@@ -240,6 +269,7 @@ export function installTransport({
 			recordHealth("success");
 			invokeSafely(callback, [data, responseText]);
 			invokeSafely(always, [data]);
+			releaseServerCall();
 			resolveFinal(data);
 		};
 
@@ -248,6 +278,7 @@ export function installTransport({
 			callDone = true;
 			invokeSafely(error, [failure]);
 			invokeSafely(always, [failure]);
+			releaseServerCall();
 			rejectFinal(failure);
 		};
 
@@ -370,15 +401,48 @@ export function installTransport({
 			settleFailure({ status: 0, responseText: "", timedOut: false, aborted: true });
 		};
 
+		const withDeferredHelpers = (promise) => {
+			promise.done = (fn) => {
+				promise.then(
+					(value) => {
+						if (typeof fn === "function") fn(value);
+					},
+					() => {},
+				);
+				return promise;
+			};
+			promise.fail = (fn) => {
+				promise.then(
+					() => {},
+					(failure) => {
+						if (typeof fn === "function") fn(failure);
+					},
+				);
+				return promise;
+			};
+			promise.always = (fn) => {
+				promise.then(
+					(value) => {
+						if (typeof fn === "function") fn(value);
+					},
+					(failure) => {
+						if (typeof fn === "function") fn(failure);
+					},
+				);
+				return promise;
+			};
+			return promise;
+		};
+
 		const facade = {
 			then(onFulfilled, onRejected) {
-				return finalPromise.then(onFulfilled, onRejected);
+				return withDeferredHelpers(finalPromise.then(onFulfilled, onRejected));
 			},
 			catch(onRejected) {
-				return finalPromise.catch(onRejected);
+				return withDeferredHelpers(finalPromise.catch(onRejected));
 			},
 			finally(onFinally) {
-				return finalPromise.finally(onFinally);
+				return withDeferredHelpers(finalPromise.finally(onFinally));
 			},
 			done(fn) {
 				finalPromise.then(
