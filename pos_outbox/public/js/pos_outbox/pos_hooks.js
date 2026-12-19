@@ -341,34 +341,89 @@ export function installPosHooks(proto, deps = {}) {
 		return await getDocByName(getFrappe(), doctype, result.invoice);
 	}
 
-	async function finishAccepted(ctrl, result) {
+	function acceptedSaleDetails(pending) {
+		return [
+			pending?.invoice ? `invoice ${pending.invoice}` : null,
+			pending?.tillReceiptNo ? `till receipt ${pending.tillReceiptNo}` : null,
+		]
+			.filter(Boolean)
+			.join(", ");
+	}
+
+	function latchAcceptedSale(ctrl, result, entry) {
+		const invoice = result?.invoice || result?.doc?.name || null;
+		const tillReceiptNo = entry?.till_receipt_no || null;
+		if (!ctrl.__outboxAcceptedPending) {
+			ctrl.__outboxAcceptedPending = {
+				uuid: result?.uuid || entry?.uuid || null,
+				invoice,
+				tillReceiptNo,
+				result,
+			};
+		}
+		return ctrl.__outboxAcceptedPending;
+	}
+
+	async function retryAcceptedResolution(ctrl) {
+		const pending = ctrl?.__outboxAcceptedPending;
+		if (!pending || pending.resolving) return;
+		pending.resolving = true;
 		try {
+			await finishAccepted(ctrl, pending.result, {
+				till_receipt_no: pending.tillReceiptNo,
+			});
+		} finally {
+			pending.resolving = false;
+		}
+	}
+
+	async function finishAccepted(ctrl, result, entry) {
+		try {
+			// Latch first: once ingest says accepted, this sale is final and the
+			// cart must never be committed as a second sale while recovery is pending.
+			const pending = ctrl.__outboxAcceptedPending || latchAcceptedSale(ctrl, result, entry);
+			const details = acceptedSaleDetails(pending);
 			const frm = ctrl.frm;
 			if (!frm) {
 				ui.msgprint({
 					clear: true,
-					title: "Sale accepted",
-					message: translate(
-						"Sale accepted, but the POS screen is not available. Refresh the page to see the invoice.",
-					),
+					title: "Sale recorded",
+					message: details
+						? translate(
+								"Sale recorded ({0}), but the POS screen is not available. Refresh the page to see the invoice.",
+								[details],
+							)
+						: translate(
+								"Sale recorded, but the POS screen is not available. Refresh the page to see the invoice.",
+							),
 					indicator: "orange",
 				});
 				return;
 			}
-			const doc = await resolveAcceptedDoc(result, frm.doc?.doctype);
+			let doc = null;
+			try {
+				doc = await resolveAcceptedDoc(result, frm.doc?.doctype);
+			} catch (error) {
+				console.error("[pos_outbox] could not load accepted invoice", error);
+			}
 			if (!doc) {
 				ui.msgprint({
 					clear: true,
-					title: "Sale accepted",
-					message: translate(
-						"Sale accepted, but the invoice could not be loaded. Retry loading it, or check Recent Orders before taking another sale.",
-					),
+					title: "Sale recorded",
+					message: details
+						? translate(
+								"Sale recorded ({0}), but the invoice could not be loaded. Retry loading it, or check Recent Orders before taking another sale.",
+								[details],
+							)
+						: translate(
+								"Sale recorded, but the invoice could not be loaded. Retry loading it, or check Recent Orders before taking another sale.",
+							),
 					indicator: "orange",
 					primary_action: {
 						label: "Retry",
 						action: () => {
 							ui.hideModal();
-							finishAccepted(ctrl, result);
+							retryAcceptedResolution(ctrl);
 						},
 					},
 				});
@@ -396,6 +451,7 @@ export function installPosHooks(proto, deps = {}) {
 				console.error("[pos_outbox] summary failed", error);
 			}
 			if (runtime.stopSelling) runtime.stopBlocked = true;
+			delete ctrl.__outboxAcceptedPending;
 		} finally {
 			ctrl.__outboxSubmitting = false;
 			deps.chip?.refresh?.();
@@ -456,6 +512,12 @@ export function installPosHooks(proto, deps = {}) {
 		const state = runtime;
 		const f = getFrappe();
 		if (ctrl.__outboxSubmitting) return;
+		if (ctrl.__outboxAcceptedPending) {
+			// The accepted sale is already final on the server; never mint a new
+			// outbox entry for this cart — only retry loading its invoice.
+			await retryAcceptedResolution(ctrl);
+			return;
+		}
 		if (state.stopSelling && state.stopBlocked) {
 			ui.msgprint({
 				title: "Till closing",
@@ -592,7 +654,7 @@ export function installPosHooks(proto, deps = {}) {
 			if (stopped || voided) return;
 			if (result.status === "accepted") {
 				cleanup();
-				await finishAccepted(ctrl, result);
+				await finishAccepted(ctrl, result, entry);
 				return;
 			}
 			cleanup();
@@ -727,6 +789,10 @@ export function installPosHooks(proto, deps = {}) {
 	proto.save_and_checkout = async function (...args) {
 		const ctrl = this;
 		const frm = ctrl.frm;
+		if (ctrl.__outboxAcceptedPending) {
+			await retryAcceptedResolution(ctrl);
+			return;
+		}
 		if (frm?.doc?.__islocal) {
 			try {
 				await frm.script_manager?.trigger?.("validate");
