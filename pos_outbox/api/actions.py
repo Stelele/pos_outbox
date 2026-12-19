@@ -3,6 +3,7 @@
 import time
 
 import frappe
+from frappe import _
 from frappe.utils import cint, now_datetime
 
 from pos_outbox import gate
@@ -77,6 +78,8 @@ def _entry_dict(row: dict) -> dict:
 
 def _load_entry(entry_uuid: str, lock: bool = False):
 	lock_clause = " for update" if lock else ""
+	# lock_clause is a fixed literal; the uuid is a bound parameter.
+	# nosemgrep: frappe-semgrep-rules.rules.security.frappe-sql-format-injection
 	rows = frappe.db.sql(
 		f"select * from `tabPOS Outbox Entry` where name=%s{lock_clause}",
 		(entry_uuid,),
@@ -102,7 +105,7 @@ def _lock_warning_entry(locked):
 	return entry_row
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def release_held(warning: str, accept_till_figures: int = 0) -> dict:
 	"""Re-run ingest for a held entry, optionally accepting the till's figures."""
 	_require_manager()
@@ -153,7 +156,8 @@ def release_held(warning: str, accept_till_figures: int = 0) -> dict:
 		current = _lock_warning(warning)
 		_ensure_open(current)
 		_resolve_warning(warning, "released", invoice=invoice_name)
-		frappe.db.commit()
+		# One committed transaction per owner action (design §5.9/§5.10).
+		frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
 		return {
 			"status": "released",
 			"warning": warning,
@@ -165,11 +169,12 @@ def release_held(warning: str, accept_till_figures: int = 0) -> dict:
 	current = _lock_warning(warning)
 	_ensure_open(current)
 	frappe.db.set_value("POS Sync Warning", warning, {"message": message}, update_modified=True)
-	frappe.db.commit()
+	# Record the attempt even when the entry stays open (design §5.10).
+	frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
 	return {"status": "open", "warning": warning, "invoice": None, "message": message}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def post_into_today(warning: str) -> dict:
 	"""Post a held or late sale into the profile's current open session."""
 	_require_manager()
@@ -210,20 +215,22 @@ def post_into_today(warning: str) -> dict:
 
 	ingest_core._mark_accepted(entry, device, invoice, outcome_delivered=0)
 	_resolve_warning(warning, "posted", invoice=invoice.name)
-	frappe.db.commit()
+	# Commit the posted invoice and its acceptance together (design §5.10).
+	frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
 	frappe.clear_messages()
 	return {"status": "posted", "warning": warning, "invoice": invoice.name}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def close_without_device(opening_entry: str, device: str, note: str) -> None:
 	"""Release the closing gate for one silent till; a note is mandatory."""
 	_require_manager()
 	gate.close_without_device(opening_entry, device, note)
-	frappe.db.commit()
+	# Commit the closing-gate release (design §5.11).
+	frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def mark_checked(warning: str, note: str | None = None) -> dict:
 	"""Mark a warning as checked, optionally recording a note."""
 	_require_manager()
@@ -231,20 +238,22 @@ def mark_checked(warning: str, note: str | None = None) -> dict:
 	_ensure_open(locked)
 	_lock_warning_entry(locked)
 	_resolve_warning(warning, "checked", note=note)
-	frappe.db.commit()
+	# Commit the warning resolution (design §5.10).
+	frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
 	return {"status": "checked", "warning": warning}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def add_note(warning: str, note: str) -> dict:
 	"""Record an explanation for a warning (used by seq_gap) and close it as noted."""
 	_require_manager()
 	note = (note or "").strip()
 	if not note:
-		frappe.throw("A note is required.")
+		frappe.throw(_("A note is required."))
 	locked = _lock_warning(warning)
 	_ensure_open(locked)
 	_lock_warning_entry(locked)
 	_resolve_warning(warning, "noted", note=note)
-	frappe.db.commit()
+	# Commit the note resolution (design §5.10).
+	frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
 	return {"status": "noted", "warning": warning}

@@ -3,6 +3,7 @@
 import json
 
 import frappe
+from frappe import _
 from frappe.utils import cint, flt, now_datetime
 
 from pos_outbox import warnings
@@ -73,6 +74,9 @@ def _update_entry(uuid, **fields):
 	updates.append("`modified`=%s")
 	values.append(now_datetime())
 	values.append(uuid)
+	# Only the fixed _ENTRY_TABLE name and the _UPDATEABLE_FIELDS allowlist are
+	# interpolated; every value is a bound parameter.
+	# nosemgrep: frappe-semgrep-rules.rules.security.frappe-sql-format-injection
 	frappe.db.sql(f"update {_ENTRY_TABLE} set {', '.join(updates)} where name=%s", values)
 
 
@@ -80,6 +84,8 @@ def _insert_processing(entry, user):
 	now = now_datetime()
 	payload = entry.get("payload")
 	payload_json = payload if isinstance(payload, str) else json.dumps(payload or {}, default=str)
+	# Only the fixed _ENTRY_TABLE name is interpolated; every value is a bound parameter.
+	# nosemgrep: frappe-semgrep-rules.rules.security.frappe-sql-format-injection
 	frappe.db.sql(
 		f"""insert ignore into {_ENTRY_TABLE}
 		(`name`, `creation`, `modified`, `modified_by`, `owner`, `docstatus`, `idx`,
@@ -149,13 +155,14 @@ def _handle_duplicate_payload(entry, row, device, uuid):
 		)
 		if warning_name:
 			_update_entry(uuid, warning=warning_name)
-	frappe.db.commit()
+	# Commit the recorded duplicate outcome (design §5.9).
+	frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
 	return _result(uuid, "duplicate_payload", message="Payload does not match the stored entry.")
 
 
 def _validate_entry(entry, device, row):
 	if entry.get("device") != device.name:
-		frappe.throw("Entry device does not match the authenticated device.")
+		frappe.throw(_("Entry device does not match the authenticated device."))
 
 	opening_name = entry.get("opening_entry")
 	opening = (
@@ -197,12 +204,12 @@ def _validate_entry(entry, device, row):
 	if device.company != profile.company:
 		frappe.throw(f"Device company {device.company} does not match POS Profile company {profile.company}.")
 	if getattr(device, "pos_profile", None) and device.pos_profile != entry.get("pos_profile"):
-		frappe.throw("Entry POS Profile does not match the device's POS Profile.")
+		frappe.throw(_("Entry POS Profile does not match the device's POS Profile."))
 
 	if row.get("device") and row.get("device") != device.name:
-		frappe.throw("Stored entry device does not match the authenticated device.")
+		frappe.throw(_("Stored entry device does not match the authenticated device."))
 	if row.get("seq") != cint(entry.get("seq")):
-		frappe.throw("Stored entry sequence does not match.")
+		frappe.throw(_("Stored entry sequence does not match."))
 
 
 def _mark_accepted(entry, device, invoice=None, **extra_fields):
@@ -252,11 +259,11 @@ def _mark_accepted(entry, device, invoice=None, **extra_fields):
 
 def _validate_void_entry(entry, device, row):
 	if entry.get("device") != device.name:
-		frappe.throw("Entry device does not match the authenticated device.")
+		frappe.throw(_("Entry device does not match the authenticated device."))
 	if row.get("device") and row.get("device") != device.name:
-		frappe.throw("Stored entry device does not match the authenticated device.")
+		frappe.throw(_("Stored entry device does not match the authenticated device."))
 	if row.get("seq") != cint(entry.get("seq")):
-		frappe.throw("Stored entry sequence does not match.")
+		frappe.throw(_("Stored entry sequence does not match."))
 
 	opening_name = entry.get("opening_entry")
 	opening = (
@@ -286,15 +293,15 @@ def _validate_void_entry(entry, device, row):
 	if device.company != profile.company:
 		frappe.throw(f"Device company {device.company} does not match POS Profile company {profile.company}.")
 	if getattr(device, "pos_profile", None) and device.pos_profile != entry.get("pos_profile"):
-		frappe.throw("Entry POS Profile does not match the device's POS Profile.")
+		frappe.throw(_("Entry POS Profile does not match the device's POS Profile."))
 
 
 def _void_target_uuid(entry):
 	target_uuid = _payload_dict(entry).get("voids")
 	if not isinstance(target_uuid, str) or not target_uuid:
-		frappe.throw("Void entry payload must contain the uuid of the entry it voids.")
+		frappe.throw(_("Void entry payload must contain the uuid of the entry it voids."))
 	if target_uuid == entry.get("uuid"):
-		frappe.throw("Void entry cannot void itself.")
+		frappe.throw(_("Void entry cannot void itself."))
 	return target_uuid
 
 
@@ -305,7 +312,9 @@ def _insert_voided_target(target_uuid, entry, user):
 	# would leave a permanent false seq_gap.
 	seq = cint(_payload_dict(entry).get("seq"))
 	if seq <= 0:
-		frappe.throw("Void entry payload must contain the positive seq of the entry it voids.")
+		frappe.throw(_("Void entry payload must contain the positive seq of the entry it voids."))
+	# Only the fixed _ENTRY_TABLE name is interpolated; every value is a bound parameter.
+	# nosemgrep: frappe-semgrep-rules.rules.security.frappe-sql-format-injection
 	frappe.db.sql(
 		f"""insert into {_ENTRY_TABLE}
 		(`name`, `creation`, `modified`, `modified_by`, `owner`, `docstatus`, `idx`,
@@ -371,6 +380,8 @@ def _void_accepted_invoice(entry, device, target, invoice_name, uuid):
 
 def _load_void_target(target_uuid, lock=False):
 	lock_clause = " for update" if lock else ""
+	# Only the fixed _ENTRY_TABLE name and lock_clause literal are interpolated.
+	# nosemgrep: frappe-semgrep-rules.rules.security.frappe-sql-format-injection
 	rows = frappe.db.sql(
 		f"select * from {_ENTRY_TABLE} where name=%s{lock_clause}", (target_uuid,), as_dict=True
 	)
@@ -456,11 +467,13 @@ def _handle_transient(entry, device, exc, uuid):
 		if warning_name:
 			fields["warning"] = warning_name
 		_update_entry(uuid, **fields)
-		frappe.db.commit()
+		# Commit the held outcome before acking (design §5.9).
+		frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
 		return _result(uuid, "held", message=message)
 
 	_update_entry(uuid, attempts=attempts)
-	frappe.db.commit()
+	# Commit the attempt count so a crash does not replay endless retries (design §5.9).
+	frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
 	return _result(uuid, "retry", message=message)
 
 
@@ -469,7 +482,8 @@ def _handle_permanent(entry, device, exc, interactive, uuid):
 
 	if interactive:
 		_update_entry(uuid, status="rejected", message=message)
-		frappe.db.commit()
+		# Commit the rejection before acking it (design §5.9).
+		frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
 		return _result(uuid, "rejected", message=message)
 
 	warning_name = warnings.raise_warning(
@@ -504,7 +518,8 @@ def _handle_permanent(entry, device, exc, interactive, uuid):
 			outbox_entry=uuid,
 			details={"undercharge": undercharge},
 		)
-	frappe.db.commit()
+	# Commit the permanent-failure outcome before acking (design §5.9).
+	frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
 	return _result(uuid, "held", message=message)
 
 
@@ -517,13 +532,18 @@ def ingest_one(entry: dict, device, interactive: bool, accept_till_figures: bool
 	# survives a rollback of the invoice transaction and locks are released.
 	# A plain read lets a retry of an already-committed entry skip INSERT IGNORE,
 	# which would otherwise wait on another worker's FOR UPDATE row lock.
+	# Only the fixed _ENTRY_TABLE name is interpolated; the uuid is a bound parameter.
+	# nosemgrep: frappe-semgrep-rules.rules.security.frappe-sql-format-injection
 	exists = frappe.db.sql(f"select name from {_ENTRY_TABLE} where name=%s", (uuid,))
 	if not exists:
 		_insert_processing(entry, user)
-	frappe.db.commit()
+	# Commit the claim row so it survives an invoice rollback (design §5.9).
+	frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
 
 	# 2. Lock the entry row without waiting; a concurrent worker is still on it.
 	try:
+		# Only the fixed _ENTRY_TABLE name is interpolated; the uuid is a bound parameter.
+		# nosemgrep: frappe-semgrep-rules.rules.security.frappe-sql-format-injection
 		rows = frappe.db.sql(
 			f"select * from {_ENTRY_TABLE} where name=%s for update nowait", (uuid,), as_dict=True
 		)
@@ -564,7 +584,8 @@ def ingest_one(entry: dict, device, interactive: bool, accept_till_figures: bool
 			},
 			dedupe_key=f"seq_reuse:{device.name}:{cint(entry.get('seq'))}",
 		)
-		frappe.db.commit()
+		# Commit the seq_reuse warning before acking held (design §5.9/§5.10).
+		frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
 		return _result(uuid, "held", message=message)
 
 	row = rows[0]

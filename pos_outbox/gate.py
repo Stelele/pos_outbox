@@ -36,7 +36,8 @@ def request_close(opening_entry: str) -> None:
 		now(),
 		update_modified=False,
 	)
-	frappe.db.commit()
+	# Commit the closing request so the gate blocks from the first attempt (design §5.11).
+	frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
 
 
 def check_closing(opening_entry: str) -> dict:

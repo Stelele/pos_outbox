@@ -4,6 +4,7 @@ from datetime import datetime
 
 import frappe
 from erpnext.stock.get_item_details import get_price_list_rate_for
+from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, flt, get_datetime, getdate, now_datetime
 
@@ -140,7 +141,7 @@ def build_invoice(
 	if isinstance(payload, str):
 		payload = frappe.parse_json(payload)
 	if not isinstance(payload, dict):
-		frappe.throw("POS Outbox entry has no invoice payload")
+		frappe.throw(_("POS Outbox entry has no invoice payload"))
 
 	profile = frappe.get_doc("POS Profile", entry.get("pos_profile"))
 	if posting_now:

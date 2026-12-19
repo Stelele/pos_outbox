@@ -116,8 +116,8 @@ def _summarise_entry(row: dict) -> dict:
 def get_sync_warnings(
 	company: str,
 	status: str | None = None,
-	from_date=None,
-	to_date=None,
+	from_date: str | None = None,
+	to_date: str | None = None,
 	warning_type: str | None = None,
 ) -> dict:
 	"""List company warnings with per-status counts for the dashboard badge."""
@@ -132,6 +132,8 @@ def get_sync_warnings(
 		list_conditions.append("w.status = %s")
 		list_values.append(status)
 
+	# Only fixed SQL fragments are interpolated; every value is a bound parameter.
+	# nosemgrep: frappe-semgrep-rules.rules.security.frappe-sql-format-injection
 	rows = frappe.db.sql(
 		f"""select w.name, w.warning_type, w.severity, w.pos_profile,
 		           w.device, d.code as device_code, w.cashier, w.amount,
@@ -150,6 +152,8 @@ def get_sync_warnings(
 		row["amount"] = flt(row.get("amount"))
 
 	counts = {name: 0 for name in WARNING_STATUSES}
+	# Only fixed SQL fragments are interpolated; every value is a bound parameter.
+	# nosemgrep: frappe-semgrep-rules.rules.security.frappe-sql-format-injection
 	grouped = frappe.db.sql(
 		f"""select w.status, count(*) as total
 		    {_WARNING_FROM}

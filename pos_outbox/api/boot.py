@@ -18,7 +18,7 @@ def get_till_config() -> dict:
 
 
 @frappe.whitelist()
-def report_self_check_failure(missing=None) -> dict:
+def report_self_check_failure(missing: list | str | None = None) -> dict:
 	"""Record a boot self-check failure (the browser keeps full passthrough)."""
 	if isinstance(missing, str):
 		try:

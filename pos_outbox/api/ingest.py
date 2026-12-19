@@ -1,6 +1,7 @@
 """Batch ingest endpoint for the browser outbox."""
 
 import frappe
+from frappe import _
 from frappe.utils import cint
 
 from pos_outbox.api.device import verify_device
@@ -33,9 +34,9 @@ def ingest(device: str, secret: str, entries: list | str, interactive: int = 0) 
 			entries = frappe.parse_json(entries)
 		entries = entries or []
 		if not isinstance(entries, list):
-			frappe.throw("Entries must be a list.")
+			frappe.throw(_("Entries must be a list."))
 		if len(entries) > MAX_BATCH_SIZE:
-			frappe.throw(f"A batch may contain at most {MAX_BATCH_SIZE} entries.")
+			frappe.throw(_("A batch may contain at most {0} entries.").format(MAX_BATCH_SIZE))
 
 		interactive = bool(cint(interactive))
 		results = []

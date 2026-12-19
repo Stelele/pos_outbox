@@ -4,6 +4,7 @@ import hashlib
 import secrets
 
 import frappe
+from frappe import _
 from frappe.utils import cint, flt, get_datetime, now, now_datetime
 
 from pos_outbox import warnings
@@ -29,12 +30,12 @@ def _next_code(company: str) -> str:
 def _require_staff_user() -> None:
 	user = frappe.session.user
 	if not user or user == "Guest":
-		frappe.throw("Only staff users can register a POS till device.", frappe.PermissionError)
+		frappe.throw(_("Only staff users can register a POS till device."), frappe.PermissionError)
 	if user == "Administrator":
 		return
 	user_row = frappe.db.get_value("User", user, ["enabled", "user_type"], as_dict=True)
 	if not user_row or not cint(user_row.enabled) or user_row.user_type != "System User":
-		frappe.throw("Only active staff users can register a POS till device.", frappe.PermissionError)
+		frappe.throw(_("Only active staff users can register a POS till device."), frappe.PermissionError)
 
 
 @frappe.whitelist()
@@ -89,7 +90,7 @@ def register_device(device_uuid: str, pos_profile: str, user_agent: str) -> dict
 def verify_device(device: str, secret: str):
 	"""Return the POS Till Device for a valid current or previous secret."""
 	if not device or not frappe.db.exists("POS Till Device", device):
-		frappe.throw("Invalid device credentials", frappe.AuthenticationError)
+		frappe.throw(_("Invalid device credentials"), frappe.AuthenticationError)
 
 	doc = frappe.get_doc("POS Till Device", device)
 	provided = _hash_secret(str(secret or ""))
@@ -102,7 +103,7 @@ def verify_device(device: str, secret: str):
 			device=device,
 			pos_profile=doc.pos_profile,
 		)
-		frappe.throw("Invalid device credentials", frappe.AuthenticationError)
+		frappe.throw(_("Invalid device credentials"), frappe.AuthenticationError)
 
 	return doc
 
@@ -272,6 +273,8 @@ def _mark_held_outcomes_delivered(rows) -> None:
 		return
 	names = [row.name for row in rows]
 	placeholders = ", ".join(["%s"] * len(names))
+	# placeholders is a generated list of %s markers; every name is a bound parameter.
+	# nosemgrep: frappe-semgrep-rules.rules.security.frappe-sql-format-injection
 	frappe.db.sql(
 		f"""update `tabPOS Outbox Entry`
 		    set outcome_delivered=1, modified=%s
