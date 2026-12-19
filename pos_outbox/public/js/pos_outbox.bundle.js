@@ -204,7 +204,9 @@ function initPosOutbox() {
 			const mode = String(config?.outbox_mode || "Off");
 			if (mode === "Off") return null;
 			if (compareVersions(BUILD, config?.min_build || "0.0.0") < 0) {
-				showBanner("POS Outbox disabled: this till's app build is below the server minimum.");
+				showBanner(
+					"POS Outbox disabled: this till's app build is below the server minimum."
+				);
 				return null;
 			}
 			return config;
@@ -212,7 +214,7 @@ function initPosOutbox() {
 		.catch((error) => {
 			console.error("[pos_outbox] could not load till config", error);
 			showBanner(
-				"POS Outbox is NOT protecting this till: could not load settings. Check the connection and refresh before selling.",
+				"POS Outbox is NOT protecting this till: could not load settings. Check the connection and refresh before selling."
 			);
 			return null;
 		});
@@ -242,14 +244,13 @@ function initPosOutbox() {
 	function tryInstall() {
 		if (hooksInstalled || installStarted || !firstController) return;
 		installStarted = true;
-		install()
-			.catch((error) => {
-				console.error("[pos_outbox] hook installation failed", error);
-				showBanner(
-					"POS Outbox is NOT protecting this till: startup failed. Refresh the page before selling.",
-				);
-				installStarted = false;
-			});
+		install().catch((error) => {
+			console.error("[pos_outbox] hook installation failed", error);
+			showBanner(
+				"POS Outbox is NOT protecting this till: startup failed. Refresh the page before selling."
+			);
+			installStarted = false;
+		});
 	}
 
 	async function buildDependencies(config) {
@@ -359,14 +360,14 @@ function initPosOutbox() {
 				reloginPrompt = frappe?.msgprint?.({
 					title: translate("Session Expired"),
 					message: translate(
-						"Your session has expired. Please log in again to keep sending waiting sales.",
+						"Your session has expired. Please log in again to keep sending waiting sales."
 					),
 					indicator: "orange",
 					primary_action: {
 						label: translate("Log In"),
 						action: () => {
 							const target = encodeURIComponent(
-								globalThis.location.pathname + globalThis.location.search,
+								globalThis.location.pathname + globalThis.location.search
 							);
 							globalThis.location.href = `/login?redirect-to=${target}`;
 						},
@@ -402,7 +403,8 @@ function initPosOutbox() {
 					// Retry on the next tick.
 				}
 			}, 3000);
-			if (authRetryTimer && typeof authRetryTimer.unref === "function") authRetryTimer.unref();
+			if (authRetryTimer && typeof authRetryTimer.unref === "function")
+				authRetryTimer.unref();
 		}
 
 		let recoverPromise = null;
@@ -422,7 +424,7 @@ function initPosOutbox() {
 							pos_profile: profile,
 							user_agent: globalThis.navigator?.userAgent || "",
 						},
-						REGISTER_TIMEOUT_MS,
+						REGISTER_TIMEOUT_MS
 					);
 					if (response.status === 200 && response.body?.message) {
 						const registration = response.body.message;
@@ -490,7 +492,7 @@ function initPosOutbox() {
 							message: translate(MSG.CLOSING_REQUESTED),
 							indicator: "orange",
 						},
-						30,
+						30
 					);
 				} catch {
 					// Ignore toast errors.
@@ -512,17 +514,13 @@ function initPosOutbox() {
 					await chip.refresh();
 				})();
 			}
-			if (
-				message.opening_status &&
-				message.opening_status !== "Open" &&
-				!closedNotified
-			) {
+			if (message.opening_status && message.opening_status !== "Open" && !closedNotified) {
 				closedNotified = true;
 				try {
 					frappe?.msgprint?.({
 						title: translate("POS Closed"),
 						message: translate(
-							"POS opening entry has been closed. Please refresh the page.",
+							"POS opening entry has been closed. Please refresh the page."
 						),
 						indicator: "orange",
 						primary_action: {
@@ -592,7 +590,7 @@ function initPosOutbox() {
 						persisted: persisted ? 1 : 0,
 						storage_estimate: storageEstimate,
 					},
-					HEARTBEAT_TIMEOUT_MS,
+					HEARTBEAT_TIMEOUT_MS
 				);
 				if (response.status === 200 && response.body?.message) {
 					const message = response.body.message;
@@ -635,9 +633,7 @@ function initPosOutbox() {
 				health.record("connectivity");
 			} finally {
 				if (active) {
-					scheduleHeartbeat(
-						health.state === "offline" ? 5000 : HEARTBEAT_INTERVAL_MS,
-					);
+					scheduleHeartbeat(health.state === "offline" ? 5000 : HEARTBEAT_INTERVAL_MS);
 				}
 			}
 		}
@@ -668,28 +664,28 @@ function initPosOutbox() {
 			pendingRegistrationKey = key;
 			registrationPromise = (async () => {
 				try {
-				try {
-					// Firefox may leave persist() pending on a permission prompt; never
-					// block registration on it.
-					if (globalThis.navigator?.storage?.persist) {
-						globalThis.navigator.storage
-							.persist()
-							.then((value) => {
-								persisted = Boolean(value);
-							})
-							.catch(() => {});
+					try {
+						// Firefox may leave persist() pending on a permission prompt; never
+						// block registration on it.
+						if (globalThis.navigator?.storage?.persist) {
+							globalThis.navigator.storage
+								.persist()
+								.then((value) => {
+									persisted = Boolean(value);
+								})
+								.catch(() => {});
+						}
+					} catch {
+						persisted = false;
 					}
-				} catch {
-					persisted = false;
-				}
-				const response = await rpcFetch(
+					const response = await rpcFetch(
 						"pos_outbox.api.device.register_device",
 						{
 							device_uuid: getDeviceUuid(),
 							pos_profile: profile,
 							user_agent: globalThis.navigator?.userAgent || "",
 						},
-						REGISTER_TIMEOUT_MS,
+						REGISTER_TIMEOUT_MS
 					);
 					if (response.status === 200 && response.body?.message) {
 						const registration = response.body.message;
@@ -722,7 +718,9 @@ function initPosOutbox() {
 						health.record(kind);
 					}
 					throw new Error(
-						response.body?.message || response.body?.exc_type || "Could not register till.",
+						response.body?.message ||
+							response.body?.exc_type ||
+							"Could not register till."
 					);
 				} finally {
 					registrationPromise = null;
@@ -792,7 +790,7 @@ function initPosOutbox() {
 			} catch (error) {
 				console.error("[pos_outbox] outbox could not start", error);
 				showBanner(
-					"POS Outbox is NOT protecting this till: the local outbox could not be opened. Refresh the page before selling.",
+					"POS Outbox is NOT protecting this till: the local outbox could not be opened. Refresh the page before selling."
 				);
 				installStarted = false;
 				return;
@@ -805,8 +803,7 @@ function initPosOutbox() {
 		}
 		hooksInstalled = true;
 		const stateView =
-			dependencies.stateView ||
-			(dependencies.getState ? dependencies.getState() : {});
+			dependencies.stateView || (dependencies.getState ? dependencies.getState() : {});
 		console.info("[pos_outbox] hooks installed", BUILD);
 		globalThis.__pos_outbox = { build: BUILD, state: stateView };
 		const current = globalThis.cur_pos;

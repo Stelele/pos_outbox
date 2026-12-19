@@ -296,7 +296,7 @@ describe("installTransport", () => {
 		expect(callback).toHaveBeenCalledTimes(1);
 		expect(callback).toHaveBeenCalledWith(
 			{ message: "Nos" },
-			JSON.stringify({ message: "Nos" }),
+			JSON.stringify({ message: "Nos" })
 		);
 		expect(error).not.toHaveBeenCalled();
 		expect(always).toHaveBeenCalledTimes(1);
@@ -392,10 +392,7 @@ describe("installTransport", () => {
 		expect(calls[0].opts.callback).toBe(callback);
 		calls[0].respond({ message: [] });
 		expect(callback).toHaveBeenCalledTimes(1);
-		expect(callback).toHaveBeenCalledWith(
-			{ message: [] },
-			JSON.stringify({ message: [] }),
-		);
+		expect(callback).toHaveBeenCalledWith({ message: [] }, JSON.stringify({ message: [] }));
 		expect(records).toEqual([]);
 
 		vi.advanceTimersByTime(60_000);

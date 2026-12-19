@@ -63,10 +63,7 @@ export function classifyFailure(failure = {}) {
 		return "connectivity";
 	}
 
-	if (
-		status === 500 &&
-		(body.includes("Too many connections") || body.includes("1040"))
-	) {
+	if (status === 500 && (body.includes("Too many connections") || body.includes("1040"))) {
 		return "server_busy";
 	}
 	if (status === 429) return "server_busy";

@@ -508,9 +508,7 @@ def _handle_permanent(entry, device, exc, interactive, uuid):
 	return _result(uuid, "held", message=message)
 
 
-def ingest_one(
-	entry: dict, device, interactive: bool, accept_till_figures: bool = False
-) -> dict:
+def ingest_one(entry: dict, device, interactive: bool, accept_till_figures: bool = False) -> dict:
 	"""Ingest a single outbox entry, committing it in its own transaction."""
 	uuid = entry.get("uuid")
 	user = frappe.session.user or "Administrator"

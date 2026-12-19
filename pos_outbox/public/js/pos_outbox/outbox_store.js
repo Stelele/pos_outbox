@@ -60,7 +60,7 @@ function runTransaction(db, stores, mode, options, setup) {
 		};
 		tx.onabort = () => {
 			rejectOnce(
-				failure ?? tx.error ?? new DOMException("Transaction aborted", "AbortError"),
+				failure ?? tx.error ?? new DOMException("Transaction aborted", "AbortError")
 			);
 		};
 		tx.onerror = () => {
@@ -73,7 +73,7 @@ function runTransaction(db, stores, mode, options, setup) {
 				(value) => {
 					result = value;
 				},
-				fail,
+				fail
 			);
 		} catch (err) {
 			fail(err);
@@ -150,9 +150,7 @@ export class Outbox {
 			request.onsuccess = () => {
 				const record = request.result;
 				setResult(
-					record
-						? { uuid: record.uuid, code: record.code, secret: record.secret }
-						: null,
+					record ? { uuid: record.uuid, code: record.code, secret: record.secret } : null
 				);
 			};
 		});
@@ -227,7 +225,7 @@ export class Outbox {
 						seqRecord = seqReq.result;
 						proceed();
 					};
-				},
+				}
 			);
 		} finally {
 			this._commitInFlight = false;
@@ -301,7 +299,7 @@ export class Outbox {
 					seqRecord = seqReq.result;
 					proceed();
 				};
-			},
+			}
 		);
 	}
 
@@ -321,7 +319,7 @@ export class Outbox {
 			(tx, setResult) => {
 				const request = tx.objectStore("entries").get(uuid);
 				request.onsuccess = () => setResult(request.result ?? null);
-			},
+			}
 		);
 		return entry ?? null;
 	}
@@ -336,7 +334,7 @@ export class Outbox {
 				const index = tx.objectStore("entries").index("status");
 				const request = index.getAll(IDBKeyRange.only("pending"));
 				request.onsuccess = () => setResult(request.result || []);
-			},
+			}
 		);
 		entries.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
 		const max = limit === undefined || limit === null ? 5 : Math.max(0, Math.trunc(limit));
@@ -346,29 +344,38 @@ export class Outbox {
 	async markResult(uuid, result) {
 		const status = typeof result === "string" ? result : result?.status;
 		if (!status || !FINAL_STATUSES.has(status)) return;
-		await runTransaction(this._db, ["entries"], "readwrite", undefined, (tx, setResult, fail) => {
-			const store = tx.objectStore("entries");
-			const getReq = store.get(uuid);
-			getReq.onsuccess = () => {
-				const entry = getReq.result;
-				if (!entry) {
-					setResult(undefined);
-					return;
-				}
-				try {
-					entry.status = status;
-					if (result && typeof result === "object") {
-						if (result.invoice !== undefined) entry.pos_invoice = result.invoice ?? null;
-						if (result.message !== undefined) entry.message = result.message ?? null;
-						if (result.warning !== undefined) entry.warning = result.warning ?? null;
+		await runTransaction(
+			this._db,
+			["entries"],
+			"readwrite",
+			undefined,
+			(tx, setResult, fail) => {
+				const store = tx.objectStore("entries");
+				const getReq = store.get(uuid);
+				getReq.onsuccess = () => {
+					const entry = getReq.result;
+					if (!entry) {
+						setResult(undefined);
+						return;
 					}
-					store.put(entry);
-					setResult(undefined);
-				} catch (err) {
-					fail(err);
-				}
-			};
-		});
+					try {
+						entry.status = status;
+						if (result && typeof result === "object") {
+							if (result.invoice !== undefined)
+								entry.pos_invoice = result.invoice ?? null;
+							if (result.message !== undefined)
+								entry.message = result.message ?? null;
+							if (result.warning !== undefined)
+								entry.warning = result.warning ?? null;
+						}
+						store.put(entry);
+						setResult(undefined);
+					} catch (err) {
+						fail(err);
+					}
+				};
+			}
+		);
 	}
 
 	async waiting() {
@@ -419,7 +426,7 @@ export class Outbox {
 			(tx, setResult) => {
 				const request = tx.objectStore("cart").get("current");
 				request.onsuccess = () => setResult(request.result);
-			},
+			}
 		);
 		return record ? record.doc : null;
 	}

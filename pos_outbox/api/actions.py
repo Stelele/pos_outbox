@@ -94,9 +94,7 @@ def _lock_warning_entry(locked):
 		return None
 	entry_row = _load_entry(entry_uuid, lock=True)
 	status = entry_row.get("status")
-	if status == "processing" or (
-		locked.get("warning_type") == "held" and status == "accepted"
-	):
+	if status == "processing" or (locked.get("warning_type") == "held" and status == "accepted"):
 		frappe.db.rollback()
 		if status == "accepted":
 			frappe.throw(f"Outbox entry {entry_uuid} has already been accepted.")
@@ -166,9 +164,7 @@ def release_held(warning: str, accept_till_figures: int = 0) -> dict:
 	message = result.get("message") or result.get("status")
 	current = _lock_warning(warning)
 	_ensure_open(current)
-	frappe.db.set_value(
-		"POS Sync Warning", warning, {"message": message}, update_modified=True
-	)
+	frappe.db.set_value("POS Sync Warning", warning, {"message": message}, update_modified=True)
 	frappe.db.commit()
 	return {"status": "open", "warning": warning, "invoice": None, "message": message}
 
@@ -206,9 +202,7 @@ def post_into_today(warning: str) -> dict:
 	entry = _entry_dict(entry_row)
 	device = frappe.get_doc("POS Till Device", entry_row.get("device"))
 	try:
-		invoice = build.build_invoice(
-			entry, posting_now=True, owner=opening.user, late_sale=True
-		)
+		invoice = build.build_invoice(entry, posting_now=True, owner=opening.user, late_sale=True)
 		invoice.submit()
 	except Exception:
 		frappe.db.rollback()

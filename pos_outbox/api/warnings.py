@@ -81,9 +81,7 @@ def _summarise_entry(row: dict) -> dict:
 	for payment in payload.get("payments") or []:
 		amount = flt(payment.get("amount"))
 		paid += amount
-		payments.append(
-			{"mode_of_payment": payment.get("mode_of_payment"), "amount": amount}
-		)
+		payments.append({"mode_of_payment": payment.get("mode_of_payment"), "amount": amount})
 
 	invoice_discount = flt(payload.get("discount_amount"))
 	percentage = flt(payload.get("additional_discount_percentage"))
@@ -141,7 +139,7 @@ def get_sync_warnings(
 		           w.message, w.what_to_do, w.creation, w.resolved_by,
 		           w.resolved_at, w.note
 		    {_WARNING_FROM}
-		    where {' and '.join(list_conditions)}
+		    where {" and ".join(list_conditions)}
 		    order by field(w.status, 'open', 'checked', 'released', 'posted', 'noted'),
 		             field(w.severity, 'money_at_risk', 'information'),
 		             w.creation desc""",
@@ -155,7 +153,7 @@ def get_sync_warnings(
 	grouped = frappe.db.sql(
 		f"""select w.status, count(*) as total
 		    {_WARNING_FROM}
-		    where {' and '.join(conditions)}
+		    where {" and ".join(conditions)}
 		    group by w.status""",
 		tuple(values),
 		as_dict=True,
@@ -245,9 +243,7 @@ def get_till_sync_status(company: str) -> list:
 				closing_cache[opening.name] = gate.check_closing(opening.name)
 			for item in closing_cache[opening.name].get("blocking") or []:
 				if item.get("device") == device.name:
-					blocked.append(
-						{"opening_entry": opening.name, "reason": item.get("reason")}
-					)
+					blocked.append({"opening_entry": opening.name, "reason": item.get("reason")})
 
 		result.append(
 			{

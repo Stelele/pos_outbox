@@ -59,7 +59,7 @@ async function seedSales(outbox, count) {
 	const entries = [];
 	for (let i = 0; i < count; i += 1) {
 		entries.push(
-			await outbox.commitSale(sale(10 + i, { sale_time: `2026-12-19 10:0${i}:00` })),
+			await outbox.commitSale(sale(10 + i, { sale_time: `2026-12-19 10:0${i}:00` }))
 		);
 	}
 	return entries;
@@ -208,7 +208,11 @@ describe("Sender", () => {
 		const post = vi.fn(async (method, args) => {
 			attempt += 1;
 			if (attempt === 1) {
-				return { status: 429, body: { exc_type: "RateLimitExceededError" }, retryAfter: "3" };
+				return {
+					status: 429,
+					body: { exc_type: "RateLimitExceededError" },
+					retryAfter: "3",
+				};
 			}
 			return acceptedAll(args.entries);
 		});
@@ -334,7 +338,15 @@ describe("Sender", () => {
 		const post = vi.fn(async () => ({
 			status: 200,
 			body: {
-				results: [{ uuid: entry.uuid, status: "retry", invoice: null, doc: null, message: "deadlock" }],
+				results: [
+					{
+						uuid: entry.uuid,
+						status: "retry",
+						invoice: null,
+						doc: null,
+						message: "deadlock",
+					},
+				],
 			},
 			retryAfter: null,
 		}));
@@ -403,7 +415,7 @@ describe("Sender", () => {
 		expect(calls[0].args.entries.map((entry) => entry.uuid)).toEqual([newest.uuid]);
 		expect(await outbox.getEntry(newest.uuid)).toMatchObject({ status: "accepted" });
 		expect((await outbox.pending()).map((entry) => entry.uuid)).toEqual(
-			entries.slice(0, 5).map((entry) => entry.uuid),
+			entries.slice(0, 5).map((entry) => entry.uuid)
 		);
 	});
 });

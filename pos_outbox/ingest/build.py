@@ -126,9 +126,7 @@ def _apply_write_off_for_difference(doc, profile):
 	if difference:
 		doc.write_off_amount = difference
 		doc.write_off_account = profile.get("write_off_account") or doc.get("write_off_account")
-		doc.write_off_cost_center = profile.get("write_off_cost_center") or doc.get(
-			"write_off_cost_center"
-		)
+		doc.write_off_cost_center = profile.get("write_off_cost_center") or doc.get("write_off_cost_center")
 
 
 def build_invoice(

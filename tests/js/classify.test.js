@@ -19,7 +19,10 @@ describe("classifyFailure", () => {
 		[{ status: 417 }, "auth"],
 		[{ status: 417, exc_type: "CSRFTokenError" }, "auth"],
 		[
-			{ status: 500, responseText: "MySQLdb.OperationalError: (1040, 'Too many connections')" },
+			{
+				status: 500,
+				responseText: "MySQLdb.OperationalError: (1040, 'Too many connections')",
+			},
 			"server_busy",
 		],
 		[{ status: 500, responseText: "error 1040" }, "server_busy"],

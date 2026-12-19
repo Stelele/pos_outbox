@@ -93,7 +93,7 @@ export function createChip({
 		typeof health?.onChange === "function"
 			? health.onChange(() => {
 					render();
-				})
+			  })
 			: null;
 
 	const timer = setInterval(() => {

@@ -39,9 +39,7 @@ class TestActions(IngestFixtureBed):
 		return response
 
 	def _held_warning(self, entry):
-		row = frappe.db.get_value(
-			"POS Outbox Entry", entry["uuid"], ["warning", "status"], as_dict=True
-		)
+		row = frappe.db.get_value("POS Outbox Entry", entry["uuid"], ["warning", "status"], as_dict=True)
 		self.assertEqual(row.status, "held")
 		self.assertTrue(row.warning)
 		return row.warning
@@ -159,9 +157,7 @@ class TestActions(IngestFixtureBed):
 		self.assertEqual(invoice.pos_outbox_id, entry["uuid"])
 		self.assertEqual(getdate(invoice.posting_date), getdate(now_datetime()))
 
-		closing = make_closing_entry_from_opening(
-			frappe.get_doc("POS Opening Entry", new_opening)
-		)
+		closing = make_closing_entry_from_opening(frappe.get_doc("POS Opening Entry", new_opening))
 		self.assertIn(invoice.name, [row.pos_invoice for row in closing.pos_invoices])
 
 		entry_row = frappe.db.get_value(
@@ -203,14 +199,10 @@ class TestActions(IngestFixtureBed):
 		with self.assertRaises(frappe.ValidationError):
 			actions.close_without_device(self.opening, self.device_name, "   ")
 
-		result = actions.close_without_device(
-			self.opening, self.device_name, "Till broken, sales noted"
-		)
+		result = actions.close_without_device(self.opening, self.device_name, "Till broken, sales noted")
 		self.assertIsNone(result)
 		frappe.db.rollback()
-		entries = json.loads(
-			frappe.db.get_value("POS Opening Entry", self.opening, "outbox_closed_without")
-		)
+		entries = json.loads(frappe.db.get_value("POS Opening Entry", self.opening, "outbox_closed_without"))
 		self.assertEqual(len(entries), 1)
 		self.assertEqual(entries[0]["device"], self.device_name)
 		self.assertEqual(entries[0]["user"], frappe.session.user)
@@ -229,9 +221,7 @@ class TestActions(IngestFixtureBed):
 		non_manager = create_user(
 			f"pos_outbox_nomgr{random.randint(100000, 999999)}@example.com", "Accounts User"
 		).name
-		self.addCleanup(
-			frappe.delete_doc, "User", non_manager, ignore_permissions=True, force=True
-		)
+		self.addCleanup(frappe.delete_doc, "User", non_manager, ignore_permissions=True, force=True)
 		previous_user = frappe.session.user
 		frappe.session.user = non_manager
 		try:
@@ -349,9 +339,7 @@ class TestActions(IngestFixtureBed):
 			first["held_outcomes"],
 			[{"uuid": entry["uuid"], "status": "accepted", "invoice": released["invoice"]}],
 		)
-		self.assertEqual(
-			frappe.db.get_value("POS Outbox Entry", entry["uuid"], "outcome_delivered"), 1
-		)
+		self.assertEqual(frappe.db.get_value("POS Outbox Entry", entry["uuid"], "outcome_delivered"), 1)
 
 		second = self._heartbeat()
 		self.assertEqual(second["held_outcomes"], [])
@@ -492,26 +480,18 @@ class TestActions(IngestFixtureBed):
 			)
 			return rows
 
-		with patch(
-			"pos_outbox.api.device._pending_held_outcomes", side_effect=racing_select
-		):
+		with patch("pos_outbox.api.device._pending_held_outcomes", side_effect=racing_select):
 			first = self._heartbeat()
 		self.assertEqual(
 			first["held_outcomes"],
 			[{"uuid": first_entry, "status": "held", "invoice": None}],
 		)
-		self.assertEqual(
-			frappe.db.get_value("POS Outbox Entry", first_entry, "outcome_delivered"), 1
-		)
-		self.assertEqual(
-			frappe.db.get_value("POS Outbox Entry", second_entry, "outcome_delivered"), 0
-		)
+		self.assertEqual(frappe.db.get_value("POS Outbox Entry", first_entry, "outcome_delivered"), 1)
+		self.assertEqual(frappe.db.get_value("POS Outbox Entry", second_entry, "outcome_delivered"), 0)
 
 		second = self._heartbeat()
 		self.assertEqual(
 			second["held_outcomes"],
 			[{"uuid": second_entry, "status": "held", "invoice": None}],
 		)
-		self.assertEqual(
-			frappe.db.get_value("POS Outbox Entry", second_entry, "outcome_delivered"), 1
-		)
+		self.assertEqual(frappe.db.get_value("POS Outbox Entry", second_entry, "outcome_delivered"), 1)

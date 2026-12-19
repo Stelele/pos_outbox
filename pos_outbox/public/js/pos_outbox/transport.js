@@ -89,7 +89,8 @@ function isDocMethodCall(method, docMethod) {
 
 function timeoutClassFor(method, docMethod, allow, timeouts) {
 	const item =
-		ITEM_METHODS.has(method) && (method !== "run_doc_method" || isDocMethodCall(method, docMethod));
+		ITEM_METHODS.has(method) &&
+		(method !== "run_doc_method" || isDocMethodCall(method, docMethod));
 	if (item) return timeouts.item ?? DEFAULT_TIMEOUTS.item;
 	if (isAllowListed(allow, method, docMethod)) return timeouts.read ?? DEFAULT_TIMEOUTS.read;
 	return timeouts.default ?? DEFAULT_TIMEOUTS.default;
@@ -372,7 +373,7 @@ export function installTransport({
 			} else if (typeof rawXhr.then === "function") {
 				rawXhr.then(
 					(data) => onSuccess(data),
-					(err) => onFail(err),
+					(err) => onFail(err)
 				);
 			} else {
 				finishAttemptFailure({ status: 0, responseText: "", timedOut: false });
@@ -408,7 +409,7 @@ export function installTransport({
 					(value) => {
 						if (typeof fn === "function") fn(value);
 					},
-					() => {},
+					() => {}
 				);
 				return promise;
 			};
@@ -417,7 +418,7 @@ export function installTransport({
 					() => {},
 					(failure) => {
 						if (typeof fn === "function") fn(failure);
-					},
+					}
 				);
 				return promise;
 			};
@@ -428,7 +429,7 @@ export function installTransport({
 					},
 					(failure) => {
 						if (typeof fn === "function") fn(failure);
-					},
+					}
 				);
 				return promise;
 			};
@@ -450,7 +451,7 @@ export function installTransport({
 					(value) => {
 						if (typeof fn === "function") fn(value);
 					},
-					() => {},
+					() => {}
 				);
 				return facade;
 			},
@@ -459,7 +460,7 @@ export function installTransport({
 					() => {},
 					(failure) => {
 						if (typeof fn === "function") fn(failure);
-					},
+					}
 				);
 				return facade;
 			},
@@ -470,7 +471,7 @@ export function installTransport({
 					},
 					(failure) => {
 						if (typeof fn === "function") fn(failure);
-					},
+					}
 				);
 				return facade;
 			},

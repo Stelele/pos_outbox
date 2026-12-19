@@ -26,9 +26,7 @@ def request_close(opening_entry: str) -> None:
 	"""Mark the opening as closing-requested; keep the first request time."""
 	if not opening_entry:
 		return
-	existing = frappe.db.get_value(
-		"POS Opening Entry", opening_entry, "outbox_closing_requested_at"
-	)
+	existing = frappe.db.get_value("POS Opening Entry", opening_entry, "outbox_closing_requested_at")
 	if existing:
 		return
 	frappe.db.set_value(
@@ -110,9 +108,9 @@ def check_closing(opening_entry: str) -> dict:
 			reason = _("Till {0} has {1} sales waiting to sync").format(code, waiting_count)
 		else:
 			last_seen = session.last_seen or _("never")
-			reason = _(
-				"Till {0} last seen {1} — has not confirmed it stopped selling"
-			).format(code, last_seen)
+			reason = _("Till {0} last seen {1} — has not confirmed it stopped selling").format(
+				code, last_seen
+			)
 		blocking.append({"device": device_name, "code": code, "reason": reason})
 
 	return {"clear": not blocking, "blocking": blocking}

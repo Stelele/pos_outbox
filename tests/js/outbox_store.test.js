@@ -5,8 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { payloadHash } from "../../pos_outbox/public/js/pos_outbox/canonical.js";
 import { openOutbox } from "../../pos_outbox/public/js/pos_outbox/outbox_store.js";
 
-const PAYLOAD_HASH_FIXTURE =
-	"67329794277157d4420ba86e139830ec4e88708e9bb6b06819176719fb2fa5d0";
+const PAYLOAD_HASH_FIXTURE = "67329794277157d4420ba86e139830ec4e88708e9bb6b06819176719fb2fa5d0";
 
 let counter = 0;
 const openHandles = [];
@@ -56,7 +55,7 @@ describe("Outbox store", () => {
 		expect(second.seq).toBe(2);
 		expect(second.till_receipt_no).toBe("T1-000002");
 		expect(first.uuid).toMatch(
-			/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+			/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 		);
 		expect(second.uuid).not.toBe(first.uuid);
 		expect(first).toMatchObject({
@@ -181,7 +180,7 @@ describe("Outbox store", () => {
 					payments: [{ mode_of_payment: "Cash", amount: 100 }],
 				},
 				sale_time: "2026-12-19 10:00:00",
-			}),
+			})
 		);
 		const second = await outbox.commitSale(
 			sale({
@@ -191,7 +190,7 @@ describe("Outbox store", () => {
 					payments: [{ mode_of_payment: "Cash", amount: 50 }],
 				},
 				sale_time: "2026-12-19 10:05:00",
-			}),
+			})
 		);
 
 		expect(await outbox.waiting()).toEqual({
@@ -240,7 +239,11 @@ describe("Outbox store", () => {
 		const { outbox } = await freshOutbox();
 		const entry = await outbox.commitSale(sale());
 
-		await outbox.markResult(entry.uuid, { uuid: entry.uuid, status: "retry", message: "deadlock" });
+		await outbox.markResult(entry.uuid, {
+			uuid: entry.uuid,
+			status: "retry",
+			message: "deadlock",
+		});
 		let pending = await outbox.pending();
 		expect(pending).toHaveLength(1);
 		expect(pending[0].status).toBe("pending");
@@ -296,7 +299,7 @@ describe("Outbox store", () => {
 		expect(voidEntry.kind).toBe("void");
 		expect(voidEntry.payload).toEqual({ voids: target.uuid, seq: target.seq });
 		expect(voidEntry.payload_hash).toBe(
-			await payloadHash({ voids: target.uuid, seq: target.seq }),
+			await payloadHash({ voids: target.uuid, seq: target.seq })
 		);
 		expect(voidEntry).toMatchObject({
 			device: "dev-1",

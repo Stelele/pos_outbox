@@ -210,8 +210,8 @@ export class Sender {
 					typeof this.outbox.getEntry === "function"
 						? await this.outbox.getEntry(uuid)
 						: (await this.outbox.pending(Number.MAX_SAFE_INTEGER)).find(
-								(entry) => entry.uuid === uuid,
-							);
+								(entry) => entry.uuid === uuid
+						  );
 				entries = target?.status === "pending" ? [target] : [];
 			} else {
 				entries = await this.outbox.pending(BATCH_LIMIT);

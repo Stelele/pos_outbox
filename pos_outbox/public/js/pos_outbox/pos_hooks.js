@@ -53,7 +53,7 @@ function omitUndefined(obj) {
 
 function pick(source, keys) {
 	return omitUndefined(
-		Object.fromEntries(keys.map((key) => [key, source ? source[key] : undefined])),
+		Object.fromEntries(keys.map((key) => [key, source ? source[key] : undefined]))
 	);
 }
 
@@ -117,7 +117,7 @@ function buildPayload(doc) {
 		.filter((row) => row && row.mode_of_payment)
 		.map((row) => pick(row, paymentKeys));
 	const nonZeroPayments = allPayments.filter(
-		(row) => Math.abs(Number(row.amount) || 0) > 0.000000001,
+		(row) => Math.abs(Number(row.amount) || 0) > 0.000000001
 	);
 	const payload = {
 		...pick(doc, docKeys),
@@ -391,11 +391,11 @@ export function installPosHooks(proto, deps = {}) {
 					message: details
 						? translate(
 								"Sale recorded ({0}), but the POS screen is not available. Refresh the page to see the invoice.",
-								[details],
-							)
+								[details]
+						  )
 						: translate(
-								"Sale recorded, but the POS screen is not available. Refresh the page to see the invoice.",
-							),
+								"Sale recorded, but the POS screen is not available. Refresh the page to see the invoice."
+						  ),
 					indicator: "orange",
 				});
 				return;
@@ -413,11 +413,11 @@ export function installPosHooks(proto, deps = {}) {
 					message: details
 						? translate(
 								"Sale recorded ({0}), but the invoice could not be loaded. Retry loading it, or check Recent Orders before taking another sale.",
-								[details],
-							)
+								[details]
+						  )
 						: translate(
-								"Sale recorded, but the invoice could not be loaded. Retry loading it, or check Recent Orders before taking another sale.",
-							),
+								"Sale recorded, but the invoice could not be loaded. Retry loading it, or check Recent Orders before taking another sale."
+						  ),
 					indicator: "orange",
 					primary_action: {
 						label: "Retry",
@@ -443,9 +443,11 @@ export function installPosHooks(proto, deps = {}) {
 				ctrl.toggle_components?.(false);
 				ctrl.toggle_submitted_invoice_summary?.(true);
 				ui.showAlert(
-					translate("POS invoice {0} created successfully", [result.doc?.name || result.invoice]),
+					translate("POS invoice {0} created successfully", [
+						result.doc?.name || result.invoice,
+					]),
 					"green",
-					10,
+					10
 				);
 			} catch (error) {
 				console.error("[pos_outbox] summary failed", error);
@@ -665,7 +667,7 @@ export function installPosHooks(proto, deps = {}) {
 			ui.showAlert(
 				translate("Sale not recorded — {0}", [error?.message || String(error)]),
 				"red",
-				12,
+				12
 			);
 			console.error("[pos_outbox] submit failed", error);
 			if (snapshot) {
@@ -721,7 +723,7 @@ export function installPosHooks(proto, deps = {}) {
 					ui.showAlert(
 						translate("POS invoice {0} created successfully", [name]),
 						"green",
-						10,
+						10
 					);
 				} catch {
 					// Ignore summary failures.
@@ -872,11 +874,7 @@ export function installPosHooks(proto, deps = {}) {
 		if (!cartGuard) return origOnCartUpdate.call(this, args);
 		// A click on a stale item-list row during reset has no price yet; re-add
 		// it through the fresh search once the reset finishes.
-		if (
-			cartGuard.isResetting?.() &&
-			args?.item?.item_code &&
-			!(Number(args.item.rate) > 0)
-		) {
+		if (cartGuard.isResetting?.() && args?.item?.item_code && !(Number(args.item.rate) > 0)) {
 			cartGuard.bufferScan(args.item.item_code);
 			return Promise.resolve();
 		}

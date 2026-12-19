@@ -85,7 +85,7 @@ export function createCartGuard({ outbox } = {}) {
 		const next = chain.then(run, run);
 		chain = next.then(
 			() => undefined,
-			() => undefined,
+			() => undefined
 		);
 		return next;
 	}
@@ -108,7 +108,9 @@ export function createCartGuard({ outbox } = {}) {
 		if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
 		const target = event.target;
 		const isSearchInput =
-			target && typeof target.matches === "function" && target.matches(".search-field input");
+			target &&
+			typeof target.matches === "function" &&
+			target.matches(".search-field input");
 		const isEditable =
 			target &&
 			(target.tagName === "INPUT" ||
@@ -169,12 +171,8 @@ export function createCartGuard({ outbox } = {}) {
 		typedBuffer = "";
 		pendingInput = "";
 		resetContext = {
-			selector:
-				typeof context.selector === "function"
-					? context.selector
-					: context.selector,
-			getItems:
-				typeof context.getItems === "function" ? context.getItems : null,
+			selector: typeof context.selector === "function" ? context.selector : context.selector,
+			getItems: typeof context.getItems === "function" ? context.getItems : null,
 			itemsBefore:
 				typeof context.getItems === "function" ? Number(context.getItems()) || 0 : null,
 		};
@@ -243,7 +241,7 @@ export function createCartGuard({ outbox } = {}) {
 				const exact = wrappers.find(
 					(el) =>
 						(el.getAttribute && el.getAttribute("data-item-code")) === code ||
-						el.dataset?.itemCode === code,
+						el.dataset?.itemCode === code
 				);
 				if (exact) return exact;
 				if (wrappers.length === 1) return wrappers[0];

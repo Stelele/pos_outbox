@@ -41,9 +41,7 @@ class TestVoid(IngestFixtureBed):
 		void_result = ingest_one(void, self.device, interactive=False)
 		self.assertEqual(void_result["status"], "accepted")
 
-		tombstone = frappe.db.get_value(
-			"POS Outbox Entry", sale["uuid"], ["status", "seq"], as_dict=True
-		)
+		tombstone = frappe.db.get_value("POS Outbox Entry", sale["uuid"], ["status", "seq"], as_dict=True)
 		self.assertEqual(tombstone.status, "voided")
 		self.assertEqual(tombstone.seq, sale["seq"])
 
@@ -60,9 +58,7 @@ class TestVoid(IngestFixtureBed):
 		tasks.detect_seq_gaps()
 
 		self.assertEqual(
-			frappe.db.count(
-				"POS Sync Warning", {"warning_type": "seq_gap", "device": self.device_name}
-			),
+			frappe.db.count("POS Sync Warning", {"warning_type": "seq_gap", "device": self.device_name}),
 			0,
 		)
 
@@ -195,7 +191,7 @@ class TestVoid(IngestFixtureBed):
 			frappe.db.get_value("POS Outbox Entry", target, ["status", "seq"], as_dict=True)
 			for target in targets
 		]
-		for row, target_seq in zip(rows, target_seqs):
+		for row, target_seq in zip(rows, target_seqs, strict=True):
 			self.assertEqual(row.status, "voided")
 			self.assertEqual(row.seq, target_seq)
 		self.assertNotEqual(rows[0].seq, rows[1].seq)

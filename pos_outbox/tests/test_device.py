@@ -81,9 +81,7 @@ class TestDevice(OutboxFixtureBed):
 		self.assertEqual(second["code"], first["code"])
 		self.assertNotEqual(second["secret"], first["secret"])
 		self.assertEqual(
-			frappe.db.count(
-				"POS Sync Warning", {"warning_type": "device_clone", "device": device_uuid}
-			),
+			frappe.db.count("POS Sync Warning", {"warning_type": "device_clone", "device": device_uuid}),
 			0,
 		)
 

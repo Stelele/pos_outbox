@@ -48,17 +48,13 @@ class TestGate(IngestFixtureBed):
 		gate.request_close(self.opening)
 
 		self.assertEqual(gate.check_closing(self.opening), {"clear": True, "blocking": []})
-		self.assertTrue(
-			frappe.db.get_value("POS Opening Entry", self.opening, "outbox_closing_requested_at")
-		)
+		self.assertTrue(frappe.db.get_value("POS Opening Entry", self.opening, "outbox_closing_requested_at"))
 
 	def test_request_close_survives_rollback(self):
 		gate.request_close(self.opening)
 		frappe.db.rollback()
 
-		self.assertTrue(
-			frappe.db.get_value("POS Opening Entry", self.opening, "outbox_closing_requested_at")
-		)
+		self.assertTrue(frappe.db.get_value("POS Opening Entry", self.opening, "outbox_closing_requested_at"))
 
 	def test_waiting_blocks_close(self):
 		self._heartbeat(waiting_count=2, waiting_amount=200.0, highest_seq_created=2)
@@ -99,9 +95,7 @@ class TestGate(IngestFixtureBed):
 		gate.request_close(self.opening)
 		self._heartbeat(waiting_count=0, waiting_amount=0.0, highest_seq_created=0)
 
-		requested_at = frappe.db.get_value(
-			"POS Opening Entry", self.opening, "outbox_closing_requested_at"
-		)
+		requested_at = frappe.db.get_value("POS Opening Entry", self.opening, "outbox_closing_requested_at")
 		session = self._session()
 		self.assertIsNotNone(session.acked_stop_at)
 		self.assertGreaterEqual(get_datetime(session.acked_stop_at), get_datetime(requested_at))
@@ -128,9 +122,7 @@ class TestGate(IngestFixtureBed):
 		gate.close_without_device(self.opening, self.device_name, "Till broken, sales noted")
 
 		self.assertEqual(gate.check_closing(self.opening), {"clear": True, "blocking": []})
-		entries = json.loads(
-			frappe.db.get_value("POS Opening Entry", self.opening, "outbox_closed_without")
-		)
+		entries = json.loads(frappe.db.get_value("POS Opening Entry", self.opening, "outbox_closed_without"))
 		self.assertEqual(len(entries), 1)
 		self.assertEqual(entries[0]["device"], self.device_name)
 		self.assertEqual(entries[0]["user"], frappe.session.user)
@@ -153,9 +145,7 @@ class TestGate(IngestFixtureBed):
 			self._heartbeat(waiting_count=2, waiting_amount=200.0, highest_seq_created=2)
 			gate.validate_closing(frappe._dict(pos_opening_entry=self.opening))
 			self.assertIsNone(
-				frappe.db.get_value(
-					"POS Opening Entry", self.opening, "outbox_closing_requested_at"
-				)
+				frappe.db.get_value("POS Opening Entry", self.opening, "outbox_closing_requested_at")
 			)
 		finally:
 			frappe.db.set_single_value("POS Settings", "outbox_mode", "Safe")
@@ -169,9 +159,7 @@ class TestGate(IngestFixtureBed):
 
 			# requested moments ago: too early to alert
 			tasks.alert_blocked_closings()
-			self.assertEqual(
-				frappe.db.count("POS Sync Warning", {"device": self.device_name}), 0
-			)
+			self.assertEqual(frappe.db.count("POS Sync Warning", {"device": self.device_name}), 0)
 
 			frappe.db.set_value(
 				"POS Opening Entry",
@@ -201,8 +189,6 @@ class TestGate(IngestFixtureBed):
 
 			# rerun must not duplicate the open warnings
 			tasks.alert_blocked_closings()
-			self.assertEqual(
-				frappe.db.count("POS Sync Warning", {"device": self.device_name}), len(rows)
-			)
+			self.assertEqual(frappe.db.count("POS Sync Warning", {"device": self.device_name}), len(rows))
 		finally:
 			frappe.db.set_single_value("POS Settings", "alert_emails", previous_emails or "")
