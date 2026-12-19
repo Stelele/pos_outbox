@@ -91,6 +91,29 @@ CUSTOM_FIELDS = {
 			"insert_after": "till_sale_time",
 		},
 	],
+	"POS Opening Entry": [
+		{
+			"fieldname": "outbox_section",
+			"label": "POS Outbox",
+			"fieldtype": "Section Break",
+			"insert_after": "balance_details",
+		},
+		{
+			"fieldname": "outbox_closing_requested_at",
+			"label": "Outbox Closing Requested At",
+			"fieldtype": "Datetime",
+			"read_only": 1,
+			"no_copy": 1,
+			"insert_after": "outbox_section",
+		},
+		{
+			"fieldname": "outbox_closed_without",
+			"label": "Outbox Closed Without",
+			"fieldtype": "Small Text",
+			"no_copy": 1,
+			"insert_after": "outbox_closing_requested_at",
+		},
+	],
 }
 
 

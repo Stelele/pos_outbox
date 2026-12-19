@@ -6,10 +6,11 @@ from html import escape
 import frappe
 from frappe.utils import cint, flt, get_datetime, now_datetime
 
-from pos_outbox import warnings
+from pos_outbox import gate, warnings
 
 SEQ_GAP_GRACE_MINUTES = 30
 LONG_UNSYNCED_HOURS = 2
+BLOCKED_CLOSING_HOURS = 2
 DIGEST_AUTO_CLOSE_DAYS = 14
 AUTO_CLOSE_NOTE = "auto-closed after 14 days"
 
@@ -214,5 +215,74 @@ def send_digest() -> None:
 
 
 def alert_blocked_closings() -> None:
-	"""Alert on closings blocked by tills that went silent (completed in the closing-gate task)."""
-	return None
+	"""Alert on closings still blocked by tills more than 2 h after the close request."""
+	cutoff = now_datetime() - timedelta(hours=BLOCKED_CLOSING_HOURS)
+	openings = frappe.get_all(
+		"POS Opening Entry",
+		filters={
+			"outbox_closing_requested_at": ["<", cutoff],
+			"status": "Open",
+			"docstatus": 1,
+		},
+		fields=["name", "pos_profile", "outbox_closing_requested_at"],
+	)
+	for opening in openings:
+		result = gate.check_closing(opening.name)
+		if result["clear"]:
+			continue
+
+		for item in result["blocking"]:
+			device = item["device"]
+			code = item["code"]
+			session = (
+				frappe.db.get_value(
+					"POS Device Session",
+					{"device": device, "opening_entry": opening.name},
+					["waiting_count", "waiting_amount", "last_seen"],
+					as_dict=True,
+					order_by="last_seen desc, name desc",
+				)
+				or frappe._dict()
+			)
+			waiting_count = cint(session.get("waiting_count"))
+			waiting_amount = flt(session.get("waiting_amount"))
+			details = {
+				"opening_entry": opening.name,
+				"device": device,
+				"code": code,
+				"waiting_count": waiting_count,
+				"waiting_amount": waiting_amount,
+				"last_seen": str(session.get("last_seen") or "") or None,
+				"reason": item["reason"],
+				"closing_requested_at": str(opening.outbox_closing_requested_at or "") or None,
+			}
+			warnings.raise_warning(
+				"closing_blocked",
+				message=f"Closing {opening.name} is blocked: {item['reason']}.",
+				what_to_do=(
+					"Wait for the till to sync and confirm it stopped selling, or use "
+					"Close without this till with a note."
+				),
+				pos_profile=opening.pos_profile,
+				device=device,
+				amount=waiting_amount,
+				details=details,
+				dedupe_key=f"blocked:{opening.name}:{device}",
+			)
+			if waiting_count > 0:
+				warnings.raise_warning(
+					"till_silent_with_waiting",
+					message=(
+						f"Till {code} is silent with {waiting_count} sale(s) waiting to sync "
+						f"({waiting_amount}) and is blocking closing {opening.name}."
+					),
+					what_to_do=(
+						"Check the till is powered on and connected to the internet; sales send "
+						"by themselves, or close without this till with a note."
+					),
+					pos_profile=opening.pos_profile,
+					device=device,
+					amount=waiting_amount,
+					details=details,
+					dedupe_key=f"blocked:{opening.name}:{device}:silent",
+				)

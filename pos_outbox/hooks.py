@@ -167,6 +167,12 @@ doc_events = {
 	"POS Invoice": {
 		"before_insert": "pos_outbox.settings.clear_outbox_fields_on_amend",
 	},
+	"POS Closing Entry": {
+		"validate": "pos_outbox.gate.validate_closing",
+	},
+	"POS Opening Entry": {
+		"before_cancel": "pos_outbox.gate.prevent_cancel_while_blocked",
+	},
 }
 
 # Scheduled Tasks

@@ -4,7 +4,7 @@ import hashlib
 import secrets
 
 import frappe
-from frappe.utils import cint, flt, now
+from frappe.utils import cint, flt, get_datetime, now
 
 from pos_outbox import warnings
 
@@ -172,45 +172,61 @@ def heartbeat(
 		update_modified=False,
 	)
 
+	closing_requested_at = frappe.db.get_value(
+		"POS Opening Entry", opening_entry, "outbox_closing_requested_at"
+	)
+	stop_selling = bool(closing_requested_at)
+	acked_stop_at = None
+	if (
+		stop_selling
+		and waiting_count == 0
+		and get_datetime(server_time) >= get_datetime(closing_requested_at)
+	):
+		acked_stop_at = server_time
+
 	session_name = frappe.db.exists("POS Device Session", {"device": device, "opening_entry": opening_entry})
 	if session_name:
 		existing_created = cint(
 			frappe.db.get_value("POS Device Session", session_name, "highest_seq_created")
 		)
+		session_values = {
+			"last_seen": server_time,
+			"waiting_count": waiting_count,
+			"waiting_amount": waiting_amount,
+			"highest_seq_created": max(existing_created, highest_seq_created),
+			"highest_seq_accepted": highest_seq_accepted,
+			"oldest_waiting": oldest_waiting,
+		}
+		if acked_stop_at:
+			session_values["acked_stop_at"] = acked_stop_at
 		frappe.db.set_value(
 			"POS Device Session",
 			session_name,
-			{
-				"last_seen": server_time,
-				"waiting_count": waiting_count,
-				"waiting_amount": waiting_amount,
-				"highest_seq_created": max(existing_created, highest_seq_created),
-				"highest_seq_accepted": highest_seq_accepted,
-				"oldest_waiting": oldest_waiting,
-			},
+			session_values,
 			update_modified=False,
 		)
 	else:
-		frappe.get_doc(
-			{
-				"doctype": "POS Device Session",
-				"device": device,
-				"opening_entry": opening_entry,
-				"last_seen": server_time,
-				"waiting_count": waiting_count,
-				"waiting_amount": waiting_amount,
-				"highest_seq_created": highest_seq_created,
-				"highest_seq_accepted": highest_seq_accepted,
-				"oldest_waiting": oldest_waiting,
-			}
-		).insert(ignore_permissions=True)
+		session_values = {
+			"doctype": "POS Device Session",
+			"device": device,
+			"opening_entry": opening_entry,
+			"last_seen": server_time,
+			"waiting_count": waiting_count,
+			"waiting_amount": waiting_amount,
+			"highest_seq_created": highest_seq_created,
+			"highest_seq_accepted": highest_seq_accepted,
+			"oldest_waiting": oldest_waiting,
+		}
+		if acked_stop_at:
+			session_values["acked_stop_at"] = acked_stop_at
+		frappe.get_doc(session_values).insert(ignore_permissions=True)
 
 	opening_status = frappe.db.get_value("POS Opening Entry", opening_entry, "status") or ""
 
 	return {
 		"server_time": server_time,
 		"secret": new_secret,
-		"stop_selling": False,
+		"stop_selling": stop_selling,
 		"opening_status": opening_status,
 		"held_outcomes": [],
 	}
