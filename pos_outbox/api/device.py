@@ -61,17 +61,6 @@ def register_device(device_uuid: str, pos_profile: str, user_agent: str) -> dict
 		doc.user_agent = user_agent
 		doc.registered_by = frappe.session.user
 		doc.save(ignore_permissions=True)
-		warnings.raise_warning(
-			"device_clone",
-			message=f"Device {doc.code} re-registered and its secret was rotated.",
-			what_to_do=(
-				"Confirm this till was intentionally re-registered; check whether its browser "
-				"profile was copied, wiped or restored from a backup."
-			),
-			device=device_uuid,
-			pos_profile=doc.pos_profile or pos_profile,
-			dedupe_key=f"device_reregister:{device_uuid}",
-		)
 	else:
 		doc = frappe.get_doc(
 			{

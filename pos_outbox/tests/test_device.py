@@ -71,31 +71,21 @@ class TestDevice(OutboxFixtureBed):
 		self.assertNotEqual(second["secret"], first["secret"])
 		self.assertEqual(frappe.db.count("POS Till Device", {"name": device_uuid}), 1)
 
-	def test_reregister_existing_device_raises_device_clone_warning(self):
+	def test_reregister_existing_device_rotates_secret_without_warning(self):
 		device_uuid = self._new_uuid()
 		first = self._register(device_uuid, user_agent="browser-one")
-		self.assertEqual(
-			frappe.db.count(
-				"POS Sync Warning", {"warning_type": "device_clone", "device": device_uuid}
-			),
-			0,
-		)
 
 		second = self._register(device_uuid, user_agent="browser-two")
 
 		self.assertEqual(second["device"], first["device"])
 		self.assertEqual(second["code"], first["code"])
 		self.assertNotEqual(second["secret"], first["secret"])
-		rows = frappe.get_all(
-			"POS Sync Warning",
-			filters={"warning_type": "device_clone", "device": device_uuid},
-			fields=["name", "severity", "pos_profile", "message", "what_to_do"],
+		self.assertEqual(
+			frappe.db.count(
+				"POS Sync Warning", {"warning_type": "device_clone", "device": device_uuid}
+			),
+			0,
 		)
-		self.assertEqual(len(rows), 1)
-		self.assertEqual(rows[0].severity, "money_at_risk")
-		self.assertEqual(rows[0].pos_profile, self.profile.name)
-		self.assertTrue(rows[0].message)
-		self.assertTrue(rows[0].what_to_do)
 
 	def test_register_device_rejects_guest_and_website_users(self):
 		previous_user = frappe.session.user
