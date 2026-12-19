@@ -44,7 +44,7 @@ def alert_emails_setting(value):
 
 
 class TestWarnings(IngestFixtureBed):
-	def _insert_accepted_entry(self, seq, age_minutes=45):
+	def _insert_accepted_entry(self, seq, age_minutes=45, status="accepted"):
 		old = add_to_date(now_datetime(), minutes=-age_minutes)
 		name = str(uuid.uuid4())
 		frappe.db.sql(
@@ -54,7 +54,7 @@ class TestWarnings(IngestFixtureBed):
 			 `schema_version`, `payload_hash`, `payload`, `mode`, `status`, `attempts`,
 			 `outcome_delivered`)
 			values (%s, %s, %s, 'Administrator', 'Administrator', 0, 0, %s, %s, %s, %s, %s, %s,
-			        1, %s, '{}', 'online', 'accepted', 1, 1)""",
+			        1, %s, '{}', 'online', %s, 1, 1)""",
 			(
 				name,
 				old,
@@ -66,6 +66,7 @@ class TestWarnings(IngestFixtureBed):
 				self.opening,
 				self.profile.name,
 				f"hash-{seq}",
+				status,
 			),
 		)
 		return name
@@ -220,11 +221,18 @@ class TestWarnings(IngestFixtureBed):
 		from pos_outbox import tasks
 
 		with alert_emails_setting(""):
-			for seq in (1, 2, 5):
-				self._insert_accepted_entry(seq, age_minutes=45)
-			# seq 6 is missing but seq 7 was accepted less than 30 minutes ago: grace period
-			self._insert_accepted_entry(7, age_minutes=5)
-			frappe.db.set_value("POS Till Device", self.device_name, "highest_seq_accepted", 7)
+			# seq 2 is held and seq 3 is a voided (positive-seq) entry: both exist on
+			# the server and must not be reported as gaps.
+			self._insert_accepted_entry(1, age_minutes=45)
+			self._insert_accepted_entry(2, age_minutes=45, status="held")
+			self._insert_accepted_entry(3, age_minutes=45, status="voided")
+			self._insert_accepted_entry(5, age_minutes=45)
+			self._insert_accepted_entry(8, age_minutes=45)
+			# seq 9 is missing but the next entry (seq 10) is newer than 30 minutes:
+			# still inside the grace period, so only the genuinely absent old seqs
+			# 4 and 6-7 may be reported.
+			self._insert_accepted_entry(10, age_minutes=5)
+			frappe.db.set_value("POS Till Device", self.device_name, "highest_seq_accepted", 10)
 
 			tasks.detect_seq_gaps()
 
@@ -233,20 +241,30 @@ class TestWarnings(IngestFixtureBed):
 				filters={"warning_type": "seq_gap", "device": self.device_name},
 				fields=["name", "details", "dedupe_key", "severity", "message"],
 			)
-			self.assertEqual(len(rows), 1)
-			details = rows[0].details
-			if isinstance(details, str):
-				details = json.loads(details)
-			self.assertEqual(details["missing"], [3, 4])
-			self.assertEqual(rows[0].dedupe_key, f"gap:{self.device_name}:3-4")
-			self.assertEqual(rows[0].severity, "money_at_risk")
-			self.assertTrue(rows[0].message)
+			missing_by_key = {}
+			for row in rows:
+				details = row.details
+				if isinstance(details, str):
+					details = json.loads(details)
+				missing_by_key[row.dedupe_key] = details["missing"]
+				self.assertEqual(row.severity, "money_at_risk")
+				self.assertTrue(row.message)
+			self.assertEqual(
+				missing_by_key,
+				{
+					f"gap:{self.device_name}:4-4": [4],
+					f"gap:{self.device_name}:6-7": [6, 7],
+				},
+			)
+			reported = [seq for missing in missing_by_key.values() for seq in missing]
+			self.assertNotIn(2, reported)
+			self.assertNotIn(3, reported)
 
-			# rerun must not create a duplicate warning for the same gap
+			# rerun must not create duplicate warnings for the same gaps
 			tasks.detect_seq_gaps()
 			self.assertEqual(
 				frappe.db.count("POS Sync Warning", {"warning_type": "seq_gap", "device": self.device_name}),
-				1,
+				2,
 			)
 
 	def test_detect_long_unsynced(self):

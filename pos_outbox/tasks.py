@@ -23,8 +23,10 @@ def detect_seq_gaps() -> None:
 	"""Raise `seq_gap` warnings for accepted sequence numbers missing > 30 minutes.
 
 	Inside each device's accepted sequence range, a missing run is reported once
-	the accepted entry after it is older than the grace period. Each contiguous
-	run becomes one warning keyed `gap:{device}:{start}-{end}`.
+	the next known entry after it is older than the grace period. Any existing
+	positive-seq entry (any status: accepted, held, rejected, voided) counts as
+	present; only a seq the server never saw is a gap. Each contiguous run becomes
+	one warning keyed `gap:{device}:{start}-{end}`.
 	"""
 	cutoff = now_datetime() - timedelta(minutes=SEQ_GAP_GRACE_MINUTES)
 	devices = frappe.get_all(
@@ -39,25 +41,25 @@ def detect_seq_gaps() -> None:
 		rows = frappe.db.sql(
 			"""select seq, creation, modified
 			   from `tabPOS Outbox Entry`
-			   where device=%s and status='accepted' and seq > 0
+			   where device=%s and seq > 0
 			   order by seq""",
 			(device.name,),
 			as_dict=True,
 		)
-		accepted: dict[int, dict] = {}
+		present: dict[int, dict] = {}
 		for row in rows:
-			accepted.setdefault(cint(row.seq), row)
+			present.setdefault(cint(row.seq), row)
 
-		last_accepted_at = None
-		for row in accepted.values():
+		last_present_at = None
+		for row in present.values():
 			stamp = get_datetime(row.modified or row.creation)
-			if stamp and (last_accepted_at is None or stamp > last_accepted_at):
-				last_accepted_at = stamp
+			if stamp and (last_present_at is None or stamp > last_present_at):
+				last_present_at = stamp
 
 		runs: list[tuple[int, int, int | None]] = []
 		run_start = None
 		for seq in range(1, highest + 1):
-			if seq in accepted:
+			if seq in present:
 				if run_start is not None:
 					runs.append((run_start, seq - 1, seq))
 					run_start = None
@@ -67,11 +69,11 @@ def detect_seq_gaps() -> None:
 			runs.append((run_start, highest, None))
 
 		for start, end, next_seq in runs:
-			reference_row = accepted.get(next_seq) if next_seq is not None else None
+			reference_row = present.get(next_seq) if next_seq is not None else None
 			reference_at = (
 				get_datetime(reference_row.modified or reference_row.creation)
 				if reference_row
-				else last_accepted_at
+				else last_present_at
 			)
 			if reference_at is None or reference_at > cutoff:
 				continue
