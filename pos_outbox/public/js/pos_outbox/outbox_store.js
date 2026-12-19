@@ -224,6 +224,13 @@ export class Outbox {
 		);
 	}
 
+	async getEntry(uuid) {
+		const entry = await runTransaction(this._db, ["entries"], "readonly", undefined, (tx) =>
+			requestToPromise(tx.objectStore("entries").get(uuid)),
+		);
+		return entry ?? null;
+	}
+
 	async pending(limit = 5) {
 		const entries = await runTransaction(
 			this._db,

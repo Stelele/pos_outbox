@@ -377,4 +377,33 @@ describe("Sender", () => {
 		expect(calls[0].args.entries.map((entry) => entry.uuid)).toEqual([entries[1].uuid]);
 		expect((await outbox.pending()).map((entry) => entry.uuid)).toEqual([entries[0].uuid]);
 	});
+
+	it("targeted flush sends the newest entry even with 6 older pending", async () => {
+		const outbox = await freshOutbox();
+		const entries = await seedSales(outbox, 6);
+		const newest = entries[5];
+		const calls = [];
+		const post = vi.fn(async (method, args) => {
+			calls.push({ method, args });
+			return acceptedAll(args.entries);
+		});
+		const sender = new Sender({
+			outbox,
+			post,
+			health: new Health({ now: () => 0 }),
+			lock: createFakeLocks(),
+			now: () => 0,
+			sleep: async () => {},
+		});
+
+		await sender.flushNow({ interactive: 1, uuid: newest.uuid });
+
+		expect(post).toHaveBeenCalledTimes(1);
+		expect(calls[0].args.interactive).toBe(1);
+		expect(calls[0].args.entries.map((entry) => entry.uuid)).toEqual([newest.uuid]);
+		expect(await outbox.getEntry(newest.uuid)).toMatchObject({ status: "accepted" });
+		expect((await outbox.pending()).map((entry) => entry.uuid)).toEqual(
+			entries.slice(0, 5).map((entry) => entry.uuid),
+		);
+	});
 });

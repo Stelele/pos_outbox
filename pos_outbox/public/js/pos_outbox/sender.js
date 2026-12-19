@@ -204,8 +204,18 @@ export class Sender {
 			const device = await this._device();
 			if (!device?.uuid || !device?.secret) break;
 
-			let entries = await this.outbox.pending(BATCH_LIMIT);
-			if (uuid) entries = entries.filter((entry) => entry.uuid === uuid);
+			let entries;
+			if (uuid) {
+				const target =
+					typeof this.outbox.getEntry === "function"
+						? await this.outbox.getEntry(uuid)
+						: (await this.outbox.pending(Number.MAX_SAFE_INTEGER)).find(
+								(entry) => entry.uuid === uuid,
+							);
+				entries = target?.status === "pending" ? [target] : [];
+			} else {
+				entries = await this.outbox.pending(BATCH_LIMIT);
+			}
 			if (!entries || entries.length === 0) break;
 
 			const batchInteractive = uuid ? interactiveFlag : firstBatch ? interactiveFlag : 0;
