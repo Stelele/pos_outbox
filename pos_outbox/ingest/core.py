@@ -459,6 +459,7 @@ def _handle_transient(entry, device, exc, uuid):
 			till_receipt_no=entry.get("till_receipt_no"),
 			outbox_entry=uuid,
 			details={"attempts": attempts, "error": message},
+			dedupe_key=f"held:{uuid}",
 		)
 		fields = {"status": "held", "message": message, "attempts": attempts}
 		if warning_name:
@@ -491,6 +492,7 @@ def _handle_permanent(entry, device, exc, interactive, uuid):
 		till_receipt_no=entry.get("till_receipt_no"),
 		outbox_entry=uuid,
 		details={"reason": message},
+		dedupe_key=f"held:{uuid}",
 	)
 	fields = {"status": "held", "message": message}
 	if warning_name:
@@ -515,7 +517,9 @@ def _handle_permanent(entry, device, exc, interactive, uuid):
 	return _result(uuid, "held", message=message)
 
 
-def ingest_one(entry: dict, device, interactive: bool) -> dict:
+def ingest_one(
+	entry: dict, device, interactive: bool, accept_till_figures: bool = False
+) -> dict:
 	"""Ingest a single outbox entry, committing it in its own transaction."""
 	uuid = entry.get("uuid")
 	user = frappe.session.user or "Administrator"
@@ -608,7 +612,7 @@ def ingest_one(entry: dict, device, interactive: bool) -> dict:
 			return _result(uuid, "accepted")
 
 		_validate_entry(entry, device, row)
-		invoice = build.build_invoice(entry)
+		invoice = build.build_invoice(entry, accept_till_figures=accept_till_figures)
 		invoice.submit()
 		_mark_accepted(entry, device, invoice)
 		doc = invoice.as_dict()

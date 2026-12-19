@@ -4,7 +4,7 @@ import hashlib
 import secrets
 
 import frappe
-from frappe.utils import cint, flt, get_datetime, now
+from frappe.utils import cint, flt, get_datetime, now, now_datetime
 
 from pos_outbox import warnings
 
@@ -223,10 +223,34 @@ def heartbeat(
 
 	opening_status = frappe.db.get_value("POS Opening Entry", opening_entry, "status") or ""
 
+	held_rows = frappe.db.sql(
+		"""select name, status, pos_invoice
+		   from `tabPOS Outbox Entry`
+		   where device=%s and outcome_delivered=0
+		   order by seq asc, creation asc""",
+		(device,),
+		as_dict=True,
+	)
+	held_outcomes = [
+		{
+			"uuid": row.name,
+			"status": row.status,
+			"invoice": row.pos_invoice or None,
+		}
+		for row in held_rows
+	]
+	if held_rows:
+		frappe.db.sql(
+			"""update `tabPOS Outbox Entry`
+			   set outcome_delivered=1, modified=%s
+			   where device=%s and outcome_delivered=0""",
+			(now_datetime(), device),
+		)
+
 	return {
 		"server_time": server_time,
 		"secret": new_secret,
 		"stop_selling": stop_selling,
 		"opening_status": opening_status,
-		"held_outcomes": [],
+		"held_outcomes": held_outcomes,
 	}

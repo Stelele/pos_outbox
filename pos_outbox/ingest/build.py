@@ -118,7 +118,26 @@ def _validate_payments_match_total(doc):
 		raise frappe.ValidationError(PAID_MISMATCH)
 
 
-def build_invoice(entry: dict) -> Document:
+def _apply_write_off_for_difference(doc, profile):
+	precision = doc.precision("grand_total")
+	server_total = flt(doc.rounded_total) or flt(doc.grand_total)
+	paid_total = sum(flt(row.amount) for row in doc.get("payments") or [])
+	difference = flt(server_total - paid_total, precision)
+	if difference:
+		doc.write_off_amount = difference
+		doc.write_off_account = profile.get("write_off_account") or doc.get("write_off_account")
+		doc.write_off_cost_center = profile.get("write_off_cost_center") or doc.get(
+			"write_off_cost_center"
+		)
+
+
+def build_invoice(
+	entry: dict,
+	accept_till_figures: bool = False,
+	posting_now: bool = False,
+	owner: str | None = None,
+	late_sale: bool = False,
+) -> Document:
 	payload = entry.get("payload")
 	if isinstance(payload, str):
 		payload = frappe.parse_json(payload)
@@ -126,7 +145,11 @@ def build_invoice(entry: dict) -> Document:
 		frappe.throw("POS Outbox entry has no invoice payload")
 
 	profile = frappe.get_doc("POS Profile", entry.get("pos_profile"))
-	clamped_time = clamp_sale_time(entry.get("sale_time"), entry.get("opening_entry"))
+	if posting_now:
+		posting_at = now_datetime()
+	else:
+		posting_at = clamp_sale_time(entry.get("sale_time"), entry.get("opening_entry"))
+	invoice_owner = owner or entry.get("user")
 
 	doc = frappe.get_doc(payload)
 	doc.pos_profile = entry.get("pos_profile")
@@ -134,13 +157,14 @@ def build_invoice(entry: dict) -> Document:
 		doc.company = profile.company
 	doc.is_pos = 1
 	doc.set_posting_time = 1
-	doc.posting_date = getdate(clamped_time)
-	doc.posting_time = clamped_time.strftime("%H:%M:%S.%f")
+	doc.posting_date = getdate(posting_at)
+	doc.posting_time = posting_at.strftime("%H:%M:%S.%f")
 	doc.pos_outbox_id = entry.get("uuid")
 	doc.till_receipt_no = entry.get("till_receipt_no")
 	doc.offline_sale = 1 if entry.get("mode") == "offline" else 0
 	doc.till_sale_time = entry.get("sale_time")
-	doc.owner = entry.get("user")
+	doc.late_sale = 1 if late_sale else 0
+	doc.owner = invoice_owner
 	doc.flags.ignore_permissions = True
 
 	# Offline snapshots were priced from the till copy; pricing rules are not
@@ -154,9 +178,13 @@ def build_invoice(entry: dict) -> Document:
 
 	doc.insert(ignore_permissions=True)
 	# Frappe overwrites owner with the session user on insert; ERPNext's POS
-	# Closing Entry collects invoices by owner, so restore the till's cashier.
-	if doc.owner != entry.get("user"):
-		doc.db_set("owner", entry.get("user"), update_modified=False)
+	# Closing Entry collects invoices by owner, so restore the invoice owner
+	# (the till's cashier, or the target opening's user for a late sale).
+	if doc.owner != invoice_owner:
+		doc.db_set("owner", invoice_owner, update_modified=False)
 
-	_validate_payments_match_total(doc)
+	if accept_till_figures:
+		_apply_write_off_for_difference(doc, profile)
+	else:
+		_validate_payments_match_total(doc)
 	return doc
