@@ -132,3 +132,73 @@ scan that was just typed. The cart simply lacks the item, which is easy to miss 
 4. Client timeout plus an "offline, retrying" banner (F3, F5, F7).
 5. Show drafts in the POS closing (or block closing while session drafts exist); re-check opening
    status when the socket reconnects (RT2).
+
+## With pos_outbox 1a (2026-12-19)
+
+Release 1a acceptance on `posnet.localhost` with POS Settings `outbox_mode = Safe`,
+`invoice_type = POS Invoice`, Stock Settings `allow_negative_stock = 1`, and `pos_expenses` +
+`pos_auto_close` installed. The final bundle was built with `bench build --app pos_outbox` before
+these runs.
+
+### Browser acceptance — `outbox_acceptance.mjs`
+
+Each scenario launches a fresh browser through the fault proxy and reconciles the UI outcome
+against the POS Invoice, POS Outbox Entry and device session rows.
+
+| Scenario | Chrome | Firefox |
+|---|---|---|
+| F2 submit response lost | OK | OK |
+| F8 offline at submit then back | OK | OK |
+| F4 checkout save response lost | OK | OK |
+| F11 reload on payment | OK | OK |
+| F10 double-click Complete Order | OK | OK |
+| F3 submit hangs | OK | OK |
+| F5 checkout save hangs | OK | OK |
+| F7 item add hangs | OK | OK |
+| R2 fast scanning strained | OK | OK |
+| first scan 300 ms after New Order | OK | OK |
+| reload mid-cart | OK | OK |
+| session expired with 1 pending sale | OK | OK |
+| closing gate via `can_close` | OK | OK |
+| **Tally** | **13/13 OK** | **13/13 OK** |
+
+Firefox note: the first Firefox run on 2026-12-19 ended 12/13 — `session-expired-with-pending-sale`
+failed after 20 s with the "Sending" modal still showing and no "Session Expired" prompt nor any
+invoice created. An immediate rerun passed 13/13; the failure was not reproduced. Treat that
+scenario as having shown one intermittent failure.
+
+### Existing netlab suite — `scenarios.mjs` and `day.mjs`
+
+`node scenarios.mjs '^(P|F|R)' 3` completed with **no `FALSE_SUCCESS`, `DUPLICATE`,
+`ORPHAN_DRAFT`, `UNTRACKED_INVOICE` or `WRONG_ITEMS`** in any run:
+
+| Scenario | 3-run tally |
+|---|---|
+| P0 healthy | OK ×3 |
+| P1 strained | OK ×3 |
+| P2 patchy | OK ×1, NO_SALE ×2 |
+| P3 flapping | OK ×1, NO_SALE ×2 |
+| F1 submit response lost | OK ×3 |
+| F2 submit request lost | OK ×3 |
+| F3 submit hangs | OK ×3 |
+| F4 checkout save response lost | OK ×3 |
+| F5 checkout save hangs | OK ×3 |
+| F6 item add request lost | OK ×3 |
+| F7 item add hangs | OK ×3 |
+| F8 offline at submit then back | OK ×3 |
+| F9 offline whole basket | NO_SALE ×3 |
+| F10 double-click submit strained | NO_SALE ×3 |
+| F11 reload while payment | NO_SALE ×3 (stops before submit) |
+| R1 fast scanning healthy | OK ×3 |
+| R2 fast scanning strained | OK ×3 |
+| RT1 socketio down (regex extra) | OK ×3 |
+| F12 cold load offline | NO_SALE ×3 |
+
+**Caveat:** this `scenarios.mjs` run predates the final two bundle-only tweaks (heartbeat
+device-auth recovery and the 5 s item timeout). The `outbox_acceptance.mjs` table above is on the
+final bundle.
+
+`node day.mjs 30 7` — **NOT completed.** The run was stopped after 2 of 30 baskets because each
+bad-link basket takes minutes. The two completed baskets (#0 and #1) both reconciled **OK**
+(`ACC-PSINV-2026-00196` and `ACC-PSINV-2026-00197`: exact items, quantities and totals). The
+remaining 28 baskets were not run, so the 30-basket day soak is not a passed result.

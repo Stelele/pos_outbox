@@ -4,6 +4,35 @@ For whoever builds the dashboard side (`erpnext-dashboard` Vue app + `awesome_da
 endpoints). The POS side is specified in `2026-12-18-pos-outbox-design.md` (same folder); read
 §2, §5.9–§5.12 there for context.
 
+## Status (2026-12-19): implemented in release 1a
+
+The POS side is live. Whitelisted `pos_outbox` endpoints available now (all audited; manager/role
+checks where noted in code):
+
+| Endpoint | Purpose |
+|---|---|
+| `pos_outbox.api.warnings.get_sync_warnings` | list warnings with per-status counts (company-scoped, filters for status/date/type) |
+| `pos_outbox.api.warnings.get_sync_warning_detail` | one warning with details and the stored held entry when present |
+| `pos_outbox.api.warnings.get_till_sync_status` | per-till freshness, waiting totals and blocking openings |
+| `pos_outbox.api.actions.release_held` | release a held sale (optionally accepting the till's figures) |
+| `pos_outbox.api.actions.post_into_today` | post a held or late sale into today's open session |
+| `pos_outbox.api.actions.close_without_device` | close a session without a silent till (note required) |
+| `pos_outbox.api.actions.mark_checked` | mark a warning checked (optional note) |
+| `pos_outbox.api.actions.add_note` | add a note / mark noted |
+| `pos_outbox.api.device.register_device` | idempotent till registration, returns device code and secret |
+| `pos_outbox.api.device.verify_device` | verify a till secret (used by ingest/heartbeat) |
+| `pos_outbox.api.device.heartbeat` | till state, waiting count/amount and stop-selling flag |
+| `pos_outbox.api.ingest.ingest` | idempotent batch ingest, 1–5 entries per call |
+| `pos_outbox.api.boot.get_till_config` | `outbox_mode` and build/min-build for the browser bundle |
+| `pos_outbox.api.boot.report_self_check_failure` | log a boot self-check failure to Error Log |
+
+`pos_outbox.api.gate.can_close` exists and is called from `pos_auto_close`, but is **internal and
+not whitelisted** — the dashboard should read blocking state from `get_till_sync_status` instead.
+
+The dashboard's own `api.pos_sync.*` endpoints in the table below are **not built yet**; they
+belong to the `awesome_dashboard` work and can now wrap the live `pos_outbox` actions above. The
+Vue views and the refunds-search additions are likewise still to do.
+
 ## Why
 
 The new `pos_outbox` app lets tills keep selling through bad and missing internet. Sales made
