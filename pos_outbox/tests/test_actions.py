@@ -1,5 +1,8 @@
 import json
 import random
+import threading
+import uuid
+from unittest.mock import patch
 
 import frappe
 from erpnext.accounts.doctype.pos_closing_entry.pos_closing_entry import make_closing_entry_from_opening
@@ -8,6 +11,7 @@ from frappe.utils import get_datetime, getdate, now_datetime
 from pos_outbox import gate
 from pos_outbox import warnings as warnings_lib
 from pos_outbox.api import actions
+from pos_outbox.api import device as device_api
 from pos_outbox.api import warnings as warnings_api
 from pos_outbox.api.device import heartbeat
 from pos_outbox.ingest.core import ingest_one
@@ -351,3 +355,163 @@ class TestActions(IngestFixtureBed):
 
 		second = self._heartbeat()
 		self.assertEqual(second["held_outcomes"], [])
+
+	def test_post_into_today_rejects_non_held_entry(self):
+		payload = self.snapshot(payments=[("Cash", 90)])
+		entry = self.make_entry(seq=1, payload=payload)
+		result = ingest_one(entry, self.device, interactive=False)
+		self.assertEqual(result["status"], "held")
+		warning = self._held_warning(entry)
+
+		frappe.db.set_value("POS Outbox Entry", entry["uuid"], "status", "processing")
+		frappe.db.commit()
+		with self.assertRaises(frappe.ValidationError) as raised:
+			actions.post_into_today(warning)
+		self.assertIn("processing", str(raised.exception))
+		self.assertIn("cannot be posted", str(raised.exception))
+		self.assertEqual(frappe.db.count("POS Invoice", {"pos_outbox_id": entry["uuid"]}), 0)
+		self.assertEqual(frappe.db.get_value("POS Sync Warning", warning, "status"), "open")
+
+		frappe.db.set_value("POS Outbox Entry", entry["uuid"], "status", "accepted")
+		frappe.db.commit()
+		with self.assertRaises(frappe.ValidationError) as raised:
+			actions.post_into_today(warning)
+		self.assertIn("already been posted", str(raised.exception))
+		self.assertEqual(frappe.db.count("POS Invoice", {"pos_outbox_id": entry["uuid"]}), 0)
+
+	def test_concurrent_release_and_post_create_one_invoice(self):
+		frappe.db.set_value("Item", self.item_code, "disabled", 1)
+		self.addCleanup(self._enable_item)
+		entry = self.make_entry(seq=1)
+		result = ingest_one(entry, self.device, interactive=False)
+		self.assertEqual(result["status"], "held")
+		warning = self._held_warning(entry)
+		frappe.db.set_value("Item", self.item_code, "disabled", 0)
+		frappe.db.commit()
+
+		barrier = threading.Barrier(2)
+		site = frappe.local.site
+		results = []
+		errors = []
+		collect_lock = threading.Lock()
+
+		def run_action(action, *args):
+			frappe.init(site)
+			frappe.connect()
+			try:
+				frappe.session.user = "Administrator"
+				barrier.wait(timeout=10)
+				action_result = action(*args)
+				with collect_lock:
+					results.append(action_result)
+			except Exception as exc:
+				with collect_lock:
+					errors.append(exc)
+			finally:
+				try:
+					frappe.db.rollback()
+				finally:
+					try:
+						frappe.db.close()
+					finally:
+						frappe.destroy()
+
+		threads = [
+			threading.Thread(target=run_action, args=(actions.release_held, warning)),
+			threading.Thread(target=run_action, args=(actions.post_into_today, warning)),
+		]
+		for thread in threads:
+			thread.start()
+		for thread in threads:
+			thread.join(timeout=30)
+
+		self.assertTrue(all(not thread.is_alive() for thread in threads))
+		self.assertEqual(len(results), 1, errors)
+		self.assertEqual(len(errors), 1, errors)
+		self.assertIsInstance(errors[0], frappe.ValidationError)
+		self.assertIn(results[0]["status"], ("released", "posted"))
+
+		frappe.db.commit()
+		entry_row = frappe.db.get_value(
+			"POS Outbox Entry",
+			entry["uuid"],
+			["status", "pos_invoice"],
+			as_dict=True,
+		)
+		self.assertEqual(entry_row.status, "accepted")
+		self.assertEqual(entry_row.pos_invoice, results[0]["invoice"])
+		self.assertEqual(frappe.db.count("POS Invoice", {"pos_outbox_id": entry["uuid"]}), 1)
+		self.assertEqual(
+			frappe.db.get_value("POS Sync Warning", warning, "status"),
+			results[0]["status"],
+		)
+
+	def test_heartbeat_delivers_only_selected_outcomes(self):
+		first_entry = str(uuid.uuid4())
+		second_entry = str(uuid.uuid4())
+		now = now_datetime()
+		for name, seq, delivered in (
+			(first_entry, 1, 0),
+			(second_entry, 2, 1),
+		):
+			frappe.db.sql(
+				"""insert into `tabPOS Outbox Entry`
+				(`name`, `creation`, `modified`, `modified_by`, `owner`, `docstatus`, `idx`,
+				 `device`, `seq`, `till_receipt_no`, `user`, `opening_entry`, `pos_profile`,
+				 `schema_version`, `payload_hash`, `payload`, `mode`, `sale_time`,
+				 `status`, `attempts`, `outcome_delivered`)
+				values (%s, %s, %s, 'Administrator', 'Administrator', 0, 0, %s, %s, %s, %s, %s,
+				        %s, 1, %s, '{}', 'online', %s, 'held', 0, %s)""",
+				(
+					name,
+					now,
+					now,
+					self.device_name,
+					seq,
+					f"{self.registration['code']}-{seq:06d}",
+					self.cashier,
+					self.opening,
+					self.profile.name,
+					f"hash-{seq}",
+					now,
+					delivered,
+				),
+			)
+		frappe.db.commit()
+
+		original_select = device_api._pending_held_outcomes
+
+		def racing_select(device):
+			rows = original_select(device)
+			# A new outcome becomes undelivered after the SELECT snapshot, before
+			# the heartbeat writes delivered flags; it must wait for the next beat.
+			frappe.db.sql(
+				"""update `tabPOS Outbox Entry`
+				   set outcome_delivered=0, modified=%s where name=%s""",
+				(now_datetime(), second_entry),
+			)
+			return rows
+
+		with patch(
+			"pos_outbox.api.device._pending_held_outcomes", side_effect=racing_select
+		):
+			first = self._heartbeat()
+		self.assertEqual(
+			first["held_outcomes"],
+			[{"uuid": first_entry, "status": "held", "invoice": None}],
+		)
+		self.assertEqual(
+			frappe.db.get_value("POS Outbox Entry", first_entry, "outcome_delivered"), 1
+		)
+		self.assertEqual(
+			frappe.db.get_value("POS Outbox Entry", second_entry, "outcome_delivered"), 0
+		)
+
+		second = self._heartbeat()
+		self.assertEqual(
+			second["held_outcomes"],
+			[{"uuid": second_entry, "status": "held", "invoice": None}],
+		)
+		self.assertEqual(
+			frappe.db.get_value("POS Outbox Entry", second_entry, "outcome_delivered"), 1
+		)

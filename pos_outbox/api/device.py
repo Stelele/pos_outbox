@@ -223,14 +223,7 @@ def heartbeat(
 
 	opening_status = frappe.db.get_value("POS Opening Entry", opening_entry, "status") or ""
 
-	held_rows = frappe.db.sql(
-		"""select name, status, pos_invoice
-		   from `tabPOS Outbox Entry`
-		   where device=%s and outcome_delivered=0
-		   order by seq asc, creation asc""",
-		(device,),
-		as_dict=True,
-	)
+	held_rows = _pending_held_outcomes(device)
 	held_outcomes = [
 		{
 			"uuid": row.name,
@@ -239,13 +232,7 @@ def heartbeat(
 		}
 		for row in held_rows
 	]
-	if held_rows:
-		frappe.db.sql(
-			"""update `tabPOS Outbox Entry`
-			   set outcome_delivered=1, modified=%s
-			   where device=%s and outcome_delivered=0""",
-			(now_datetime(), device),
-		)
+	_mark_held_outcomes_delivered(held_rows)
 
 	return {
 		"server_time": server_time,
@@ -254,3 +241,28 @@ def heartbeat(
 		"opening_status": opening_status,
 		"held_outcomes": held_outcomes,
 	}
+
+
+def _pending_held_outcomes(device: str) -> list:
+	return frappe.db.sql(
+		"""select name, status, pos_invoice
+		   from `tabPOS Outbox Entry`
+		   where device=%s and outcome_delivered=0
+		   order by seq asc, creation asc""",
+		(device,),
+		as_dict=True,
+	)
+
+
+def _mark_held_outcomes_delivered(rows) -> None:
+	"""Mark exactly the rows selected for this heartbeat response as delivered."""
+	if not rows:
+		return
+	names = [row.name for row in rows]
+	placeholders = ", ".join(["%s"] * len(names))
+	frappe.db.sql(
+		f"""update `tabPOS Outbox Entry`
+		    set outcome_delivered=1, modified=%s
+		    where name in ({placeholders})""",
+		(now_datetime(), *names),
+	)

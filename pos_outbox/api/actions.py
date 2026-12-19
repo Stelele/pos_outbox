@@ -1,5 +1,7 @@
 """Owner actions for resolving POS sync warnings and held outbox entries."""
 
+import time
+
 import frappe
 from frappe.utils import cint, now_datetime
 
@@ -73,15 +75,33 @@ def _entry_dict(row: dict) -> dict:
 	}
 
 
-def _load_entry(entry_uuid: str):
+def _load_entry(entry_uuid: str, lock: bool = False):
+	lock_clause = " for update" if lock else ""
 	rows = frappe.db.sql(
-		"select * from `tabPOS Outbox Entry` where name=%s",
+		f"select * from `tabPOS Outbox Entry` where name=%s{lock_clause}",
 		(entry_uuid,),
 		as_dict=True,
 	)
 	if not rows:
 		frappe.throw(f"POS Outbox Entry not found: {entry_uuid}")
 	return rows[0]
+
+
+def _lock_warning_entry(locked):
+	"""Lock the warning's outbox entry (the owner-action serialization point)."""
+	entry_uuid = locked.get("outbox_entry")
+	if not entry_uuid:
+		return None
+	entry_row = _load_entry(entry_uuid, lock=True)
+	status = entry_row.get("status")
+	if status == "processing" or (
+		locked.get("warning_type") == "held" and status == "accepted"
+	):
+		frappe.db.rollback()
+		if status == "accepted":
+			frappe.throw(f"Outbox entry {entry_uuid} has already been accepted.")
+		frappe.throw(f"Outbox entry {entry_uuid} is being processed by another action.")
+	return entry_row
 
 
 @frappe.whitelist()
@@ -94,13 +114,15 @@ def release_held(warning: str, accept_till_figures: int = 0) -> dict:
 	entry_uuid = locked.get("outbox_entry")
 	if not entry_uuid:
 		frappe.throw(f"Warning {warning} is not linked to an outbox entry.")
-	entry_row = _load_entry(entry_uuid)
+	entry_row = _load_entry(entry_uuid, lock=True)
 	entry_status = entry_row.get("status")
 	if entry_status not in ("held", "processing"):
+		frappe.db.rollback()
 		frappe.throw(f"Outbox entry {entry_uuid} is {entry_status} and cannot be released.")
 
 	device = frappe.get_doc("POS Till Device", entry_row.get("device"))
 	entry = _entry_dict(entry_row)
+	accept_till_figures = bool(cint(accept_till_figures))
 	frappe.db.sql(
 		"update `tabPOS Outbox Entry` set `status`='processing', `modified`=%s where `name`=%s",
 		(now_datetime(), entry_uuid),
@@ -109,8 +131,20 @@ def release_held(warning: str, accept_till_figures: int = 0) -> dict:
 		entry,
 		device,
 		interactive=False,
-		accept_till_figures=bool(cint(accept_till_figures)),
+		accept_till_figures=accept_till_figures,
 	)
+	# A concurrent owner action can briefly hold the entry lock while it checks
+	# the same row; retry in_progress briefly before reporting contention.
+	retries = 0
+	while result.get("status") == "in_progress" and retries < 5:
+		retries += 1
+		time.sleep(0.05)
+		result = ingest_one(
+			entry,
+			device,
+			interactive=False,
+			accept_till_figures=accept_till_figures,
+		)
 
 	if result.get("status") == "accepted":
 		invoice_name = result.get("invoice")
@@ -149,11 +183,12 @@ def post_into_today(warning: str) -> dict:
 	entry_uuid = locked.get("outbox_entry")
 	if not entry_uuid:
 		frappe.throw(f"Warning {warning} is not linked to an outbox entry.")
-	entry_row = _load_entry(entry_uuid)
+	entry_row = _load_entry(entry_uuid, lock=True)
 	entry_status = entry_row.get("status")
-	if entry_status == "accepted" or entry_row.get("pos_invoice"):
-		frappe.throw(f"Outbox entry {entry_uuid} has already been posted.")
-	if entry_status not in ("held", "processing"):
+	if entry_status != "held" or entry_row.get("pos_invoice"):
+		frappe.db.rollback()
+		if entry_status == "accepted" or entry_row.get("pos_invoice"):
+			frappe.throw(f"Outbox entry {entry_uuid} has already been posted.")
 		frappe.throw(f"Outbox entry {entry_uuid} is {entry_status} and cannot be posted.")
 
 	profile_name = entry_row.get("pos_profile") or locked.get("pos_profile")
@@ -165,6 +200,7 @@ def post_into_today(warning: str) -> dict:
 		order_by="period_start_date desc",
 	)
 	if not opening:
+		frappe.db.rollback()
 		frappe.throw(f"No open session for {profile_name}")
 
 	entry = _entry_dict(entry_row)
@@ -179,8 +215,6 @@ def post_into_today(warning: str) -> dict:
 		raise
 
 	ingest_core._mark_accepted(entry, device, invoice, outcome_delivered=0)
-	current = _lock_warning(warning)
-	_ensure_open(current)
 	_resolve_warning(warning, "posted", invoice=invoice.name)
 	frappe.db.commit()
 	frappe.clear_messages()
@@ -201,6 +235,7 @@ def mark_checked(warning: str, note: str | None = None) -> dict:
 	_require_manager()
 	locked = _lock_warning(warning)
 	_ensure_open(locked)
+	_lock_warning_entry(locked)
 	_resolve_warning(warning, "checked", note=note)
 	frappe.db.commit()
 	return {"status": "checked", "warning": warning}
@@ -215,6 +250,7 @@ def add_note(warning: str, note: str) -> dict:
 		frappe.throw("A note is required.")
 	locked = _lock_warning(warning)
 	_ensure_open(locked)
+	_lock_warning_entry(locked)
 	_resolve_warning(warning, "noted", note=note)
 	frappe.db.commit()
 	return {"status": "noted", "warning": warning}
