@@ -226,10 +226,10 @@ scheduler_events = {
 
 # Overriding Methods
 # ------------------------------
-#
-# override_whitelisted_methods = {
-# 	"frappe.desk.doctype.event.event.get_events": "pos_outbox.event.get_events"
-# }
+
+override_whitelisted_methods = {
+	"erpnext.selling.page.point_of_sale.point_of_sale.get_past_order_list": "pos_outbox.overrides.past_orders.get_past_order_list"
+}
 #
 # each overriding function accepts a `data` argument;
 # generated from the base implementation of the doctype dashboard,
