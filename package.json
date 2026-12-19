@@ -1,0 +1,16 @@
+{
+  "name": "pos_outbox",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "uuid": "^11.0.0"
+  },
+  "devDependencies": {
+    "fake-indexeddb": "^6.2.9",
+    "vitest": "^5.1.2"
+  }
+}
