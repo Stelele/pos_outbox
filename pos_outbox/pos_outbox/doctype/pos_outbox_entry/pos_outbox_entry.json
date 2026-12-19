@@ -1,0 +1,192 @@
+{
+ "actions": [],
+ "allow_import": 0,
+ "autoname": "UUID",
+ "creation": "2026-12-19 00:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "device",
+  "seq",
+  "till_receipt_no",
+  "user",
+  "opening_entry",
+  "pos_profile",
+  "column_break_meta",
+  "schema_version",
+  "payload_hash",
+  "mode",
+  "sale_time",
+  "status",
+  "pos_invoice",
+  "column_break_outcome",
+  "message",
+  "attempts",
+  "warning",
+  "voids",
+  "outcome_delivered",
+  "section_break_payload",
+  "payload"
+ ],
+ "fields": [
+  {
+   "fieldname": "device",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Device",
+   "options": "POS Till Device",
+   "reqd": 1
+  },
+  {
+   "fieldname": "seq",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "Seq",
+   "reqd": 1
+  },
+  {
+   "fieldname": "till_receipt_no",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Till Receipt No"
+  },
+  {
+   "fieldname": "user",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "User",
+   "options": "User"
+  },
+  {
+   "fieldname": "opening_entry",
+   "fieldtype": "Link",
+   "label": "Opening Entry",
+   "options": "POS Opening Entry"
+  },
+  {
+   "fieldname": "pos_profile",
+   "fieldtype": "Link",
+   "label": "POS Profile",
+   "options": "POS Profile"
+  },
+  {
+   "fieldname": "column_break_meta",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "1",
+   "fieldname": "schema_version",
+   "fieldtype": "Int",
+   "label": "Schema Version"
+  },
+  {
+   "fieldname": "payload_hash",
+   "fieldtype": "Data",
+   "label": "Payload Hash"
+  },
+  {
+   "default": "online",
+   "fieldname": "mode",
+   "fieldtype": "Select",
+   "label": "Mode",
+   "options": "online\noffline"
+  },
+  {
+   "fieldname": "sale_time",
+   "fieldtype": "Datetime",
+   "label": "Sale Time"
+  },
+  {
+   "default": "processing",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Status",
+   "options": "processing\naccepted\nrejected\nheld\nvoided"
+  },
+  {
+   "fieldname": "pos_invoice",
+   "fieldtype": "Link",
+   "label": "POS Invoice",
+   "options": "POS Invoice"
+  },
+  {
+   "fieldname": "column_break_outcome",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "message",
+   "fieldtype": "Text",
+   "label": "Message"
+  },
+  {
+   "default": "0",
+   "fieldname": "attempts",
+   "fieldtype": "Int",
+   "label": "Attempts"
+  },
+  {
+   "fieldname": "warning",
+   "fieldtype": "Link",
+   "label": "Warning",
+   "options": "POS Sync Warning"
+  },
+  {
+   "fieldname": "voids",
+   "fieldtype": "Link",
+   "label": "Voids",
+   "options": "POS Outbox Entry"
+  },
+  {
+   "default": "1",
+   "fieldname": "outcome_delivered",
+   "fieldtype": "Check",
+   "label": "Outcome Delivered"
+  },
+  {
+   "fieldname": "section_break_payload",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "payload",
+   "fieldtype": "JSON",
+   "label": "Payload"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-19 14:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "POS Outbox",
+ "name": "POS Outbox Entry",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}

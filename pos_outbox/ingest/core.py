@@ -1,0 +1,404 @@
+"""Idempotent per-entry ingest into POS Invoice."""
+
+import json
+
+import frappe
+from frappe.utils import cint, flt, now_datetime
+
+from pos_outbox import warnings
+from pos_outbox.ingest import build
+from pos_outbox.ingest.errors import classify
+
+FINAL_STATUSES = ("accepted", "rejected", "held", "voided")
+MAX_ATTEMPTS = 10
+LOCK_ERRNOS = {1205, 3572}
+
+_ENTRY_TABLE = "`tabPOS Outbox Entry`"
+_UPDATEABLE_FIELDS = ("status", "pos_invoice", "message", "attempts", "warning", "voids", "outcome_delivered")
+
+
+def _result(uuid, status, invoice=None, doc=None, message=None):
+	return {
+		"uuid": uuid,
+		"status": status,
+		"invoice": invoice,
+		"doc": doc,
+		"message": message,
+	}
+
+
+def _db_errno(exc):
+	current = exc
+	seen = set()
+	while current is not None and id(current) not in seen:
+		seen.add(id(current))
+		code = getattr(current, "errno", None)
+		if code is None and current.args and isinstance(current.args[0], int):
+			code = current.args[0]
+		if code is not None:
+			try:
+				return int(code)
+			except TypeError, ValueError:
+				pass
+		current = current.__cause__ or current.__context__
+	return None
+
+
+def _is_lock_error(exc):
+	if _db_errno(exc) in LOCK_ERRNOS:
+		return True
+	text = str(exc).lower()
+	return "lock(s) could not be acquired" in text or "lock wait timeout" in text or "nowait" in text
+
+
+def _payload_dict(entry):
+	payload = entry.get("payload")
+	if isinstance(payload, str):
+		payload = frappe.parse_json(payload)
+	return payload if isinstance(payload, dict) else {}
+
+
+def _entry_amount(entry):
+	payments = _payload_dict(entry).get("payments") or []
+	return sum(flt(row.get("amount")) for row in payments)
+
+
+def _update_entry(uuid, **fields):
+	updates = []
+	values = []
+	for name in _UPDATEABLE_FIELDS:
+		if name in fields:
+			updates.append(f"`{name}`=%s")
+			values.append(fields[name])
+	updates.append("`modified`=%s")
+	values.append(now_datetime())
+	values.append(uuid)
+	frappe.db.sql(f"update {_ENTRY_TABLE} set {', '.join(updates)} where name=%s", values)
+
+
+def _insert_processing(entry, user):
+	now = now_datetime()
+	payload = entry.get("payload")
+	payload_json = payload if isinstance(payload, str) else json.dumps(payload or {}, default=str)
+	frappe.db.sql(
+		f"""insert ignore into {_ENTRY_TABLE}
+		(`name`, `creation`, `modified`, `modified_by`, `owner`, `docstatus`, `idx`,
+		 `device`, `seq`, `till_receipt_no`, `user`, `opening_entry`, `pos_profile`,
+		 `schema_version`, `payload_hash`, `payload`, `mode`, `sale_time`,
+		 `status`, `attempts`, `outcome_delivered`)
+		values (%s, %s, %s, %s, %s, 0, 0, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+		        'processing', 0, 1)""",
+		(
+			entry.get("uuid"),
+			now,
+			now,
+			user,
+			user,
+			entry.get("device"),
+			cint(entry.get("seq")),
+			entry.get("till_receipt_no"),
+			entry.get("user"),
+			entry.get("opening_entry"),
+			entry.get("pos_profile"),
+			cint(entry.get("schema_version") or 1),
+			entry.get("payload_hash"),
+			payload_json,
+			entry.get("mode") or "online",
+			entry.get("sale_time"),
+		),
+	)
+
+
+def _stored_outcome(row):
+	status = row.get("status")
+	invoice = row.get("pos_invoice") or None
+	doc = None
+	if status == "accepted" and invoice:
+		try:
+			doc = frappe.get_doc("POS Invoice", invoice).as_dict()
+		except frappe.DoesNotExistError:
+			doc = None
+	return _result(
+		row.get("name"),
+		status,
+		invoice=invoice if status == "accepted" else None,
+		doc=doc,
+		message=row.get("message"),
+	)
+
+
+def _handle_duplicate_payload(entry, row, device, uuid):
+	frappe.db.rollback()
+	if not row.get("warning"):
+		warning_name = warnings.raise_warning(
+			"held",
+			message=f"Entry {uuid} was replayed with a different payload.",
+			what_to_do="Check the till for duplicate or edited outbox entries.",
+			pos_profile=row.get("pos_profile") or entry.get("pos_profile"),
+			device=device.name,
+			cashier=row.get("user") or entry.get("user"),
+			amount=_entry_amount(entry),
+			till_receipt_no=row.get("till_receipt_no") or entry.get("till_receipt_no"),
+			pos_invoice=row.get("pos_invoice"),
+			outbox_entry=uuid,
+			details={
+				"stored_hash": row.get("payload_hash"),
+				"incoming_hash": entry.get("payload_hash"),
+			},
+			dedupe_key=f"duplicate_payload:{uuid}",
+		)
+		if warning_name:
+			_update_entry(uuid, warning=warning_name)
+	frappe.db.commit()
+	return _result(uuid, "duplicate_payload", message="Payload does not match the stored entry.")
+
+
+def _validate_entry(entry, device, row):
+	if entry.get("device") != device.name:
+		frappe.throw("Entry device does not match the authenticated device.")
+
+	opening_name = entry.get("opening_entry")
+	opening = (
+		frappe.db.get_value(
+			"POS Opening Entry",
+			opening_name,
+			["name", "user", "pos_profile", "status", "period_start_date", "company"],
+			as_dict=True,
+		)
+		if opening_name
+		else None
+	)
+	if not opening:
+		frappe.throw(f"POS Opening Entry not found: {opening_name}")
+	if opening.status != "Open":
+		frappe.throw(f"POS Opening Entry {opening_name} is not open.")
+	if opening.pos_profile != entry.get("pos_profile"):
+		frappe.throw(
+			f"POS Opening Entry {opening_name} does not belong to POS Profile {entry.get('pos_profile')}."
+		)
+	if entry.get("user") != opening.user:
+		frappe.throw(f"User {entry.get('user')} does not match the opening entry user {opening.user}.")
+
+	current_open = frappe.db.get_value(
+		"POS Opening Entry",
+		{"pos_profile": entry.get("pos_profile"), "status": "Open"},
+		"name",
+		order_by="period_start_date desc",
+	)
+	if current_open != opening_name:
+		frappe.throw(
+			f"POS Opening Entry {opening_name} is not the current open entry for POS Profile "
+			f"{entry.get('pos_profile')}."
+		)
+
+	profile = frappe.db.get_value("POS Profile", entry.get("pos_profile"), ["name", "company"], as_dict=True)
+	if not profile:
+		frappe.throw(f"POS Profile not found: {entry.get('pos_profile')}")
+	if device.company != profile.company:
+		frappe.throw(f"Device company {device.company} does not match POS Profile company {profile.company}.")
+	if getattr(device, "pos_profile", None) and device.pos_profile != entry.get("pos_profile"):
+		frappe.throw("Entry POS Profile does not match the device's POS Profile.")
+
+	if row.get("device") and row.get("device") != device.name:
+		frappe.throw("Stored entry device does not match the authenticated device.")
+	if row.get("seq") != cint(entry.get("seq")):
+		frappe.throw("Stored entry sequence does not match.")
+
+
+def _mark_accepted(entry, device, invoice):
+	uuid = entry.get("uuid")
+	seq = cint(entry.get("seq"))
+	_update_entry(uuid, status="accepted", pos_invoice=invoice.name, message=None)
+
+	current_device_seq = cint(frappe.db.get_value("POS Till Device", device.name, "highest_seq_accepted"))
+	new_device_seq = max(current_device_seq, seq)
+	frappe.db.set_value(
+		"POS Till Device", device.name, "highest_seq_accepted", new_device_seq, update_modified=False
+	)
+
+	opening = entry.get("opening_entry")
+	session_name = frappe.db.get_value(
+		"POS Device Session", {"device": device.name, "opening_entry": opening}, "name"
+	)
+	if session_name:
+		current_session_seq = cint(
+			frappe.db.get_value("POS Device Session", session_name, "highest_seq_accepted")
+		)
+		frappe.db.set_value(
+			"POS Device Session",
+			session_name,
+			"highest_seq_accepted",
+			max(current_session_seq, seq),
+			update_modified=False,
+		)
+	else:
+		frappe.get_doc(
+			{
+				"doctype": "POS Device Session",
+				"device": device.name,
+				"opening_entry": opening,
+				"last_seen": now_datetime(),
+				"highest_seq_created": seq,
+				"highest_seq_accepted": seq,
+			}
+		).insert(ignore_permissions=True)
+
+
+def _handle_transient(entry, device, exc, uuid):
+	message = str(exc) or exc.__class__.__name__
+	current_attempts = cint(frappe.db.get_value("POS Outbox Entry", uuid, "attempts"))
+	attempts = current_attempts + 1
+
+	if attempts >= MAX_ATTEMPTS:
+		warning_name = warnings.raise_warning(
+			"held",
+			message=f"Entry {uuid} failed after {attempts} attempts: {message}",
+			what_to_do="Check database health, then release the held sale from the dashboard.",
+			pos_profile=entry.get("pos_profile"),
+			device=device.name,
+			cashier=entry.get("user"),
+			amount=_entry_amount(entry),
+			till_receipt_no=entry.get("till_receipt_no"),
+			outbox_entry=uuid,
+			details={"attempts": attempts, "error": message},
+		)
+		fields = {"status": "held", "message": message, "attempts": attempts}
+		if warning_name:
+			fields["warning"] = warning_name
+		_update_entry(uuid, **fields)
+		frappe.db.commit()
+		return _result(uuid, "held", message=message)
+
+	_update_entry(uuid, attempts=attempts)
+	frappe.db.commit()
+	return _result(uuid, "retry", message=message)
+
+
+def _handle_permanent(entry, device, exc, interactive, uuid):
+	message = str(exc) or exc.__class__.__name__
+
+	if interactive:
+		_update_entry(uuid, status="rejected", message=message)
+		frappe.db.commit()
+		return _result(uuid, "rejected", message=message)
+
+	warning_name = warnings.raise_warning(
+		"held",
+		message=message,
+		what_to_do="Review the held sale from the dashboard and release or correct it.",
+		pos_profile=entry.get("pos_profile"),
+		device=device.name,
+		cashier=entry.get("user"),
+		amount=_entry_amount(entry),
+		till_receipt_no=entry.get("till_receipt_no"),
+		outbox_entry=uuid,
+		details={"reason": message},
+	)
+	fields = {"status": "held", "message": message}
+	if warning_name:
+		fields["warning"] = warning_name
+	_update_entry(uuid, **fields)
+
+	if isinstance(exc, build.PriceChangeNotAllowed):
+		undercharge = flt(getattr(exc, "undercharge", 0.0))
+		warnings.raise_warning(
+			"rule_violation",
+			message=message,
+			what_to_do="Check the till's price and discount permissions with the cashier.",
+			pos_profile=entry.get("pos_profile"),
+			device=device.name,
+			cashier=entry.get("user"),
+			amount=undercharge,
+			till_receipt_no=entry.get("till_receipt_no"),
+			outbox_entry=uuid,
+			details={"undercharge": undercharge},
+		)
+	frappe.db.commit()
+	return _result(uuid, "held", message=message)
+
+
+def ingest_one(entry: dict, device, interactive: bool) -> dict:
+	"""Ingest a single outbox entry, committing it in its own transaction."""
+	uuid = entry.get("uuid")
+	user = frappe.session.user or "Administrator"
+
+	# 1. Claim the UUID (or leave an existing row untouched); commit so the row
+	# survives a rollback of the invoice transaction and locks are released.
+	# A plain read lets a retry of an already-committed entry skip INSERT IGNORE,
+	# which would otherwise wait on another worker's FOR UPDATE row lock.
+	exists = frappe.db.sql(f"select name from {_ENTRY_TABLE} where name=%s", (uuid,))
+	if not exists:
+		_insert_processing(entry, user)
+	frappe.db.commit()
+
+	# 2. Lock the entry row without waiting; a concurrent worker is still on it.
+	try:
+		rows = frappe.db.sql(
+			f"select * from {_ENTRY_TABLE} where name=%s for update nowait", (uuid,), as_dict=True
+		)
+	except Exception as exc:
+		if _is_lock_error(exc):
+			frappe.db.rollback()
+			return _result(uuid, "in_progress", message="Entry is being processed; retry later.")
+		raise
+
+	if not rows:
+		conflict = frappe.db.sql(
+			f"select name, pos_profile, device, user, till_receipt_no from {_ENTRY_TABLE} "
+			"where device=%s and seq=%s limit 1",
+			(entry.get("device"), cint(entry.get("seq"))),
+			as_dict=True,
+		)
+		frappe.db.rollback()
+		if not conflict:
+			return _result(uuid, "held", message="Entry could not be stored.")
+		conflict_row = conflict[0]
+		message = (
+			f"Sequence {entry.get('seq')} for device {entry.get('device')} "
+			f"was already used by entry {conflict_row.name}."
+		)
+		warnings.raise_warning(
+			"seq_reuse",
+			message=message,
+			what_to_do="Check the till's receipt numbering and storage.",
+			pos_profile=entry.get("pos_profile") or conflict_row.get("pos_profile"),
+			device=device.name,
+			cashier=entry.get("user") or conflict_row.get("user"),
+			till_receipt_no=entry.get("till_receipt_no") or conflict_row.get("till_receipt_no"),
+			outbox_entry=uuid,
+			details={"seq": cint(entry.get("seq")), "existing_entry": conflict_row.name},
+			dedupe_key=f"seq_reuse:{device.name}:{cint(entry.get('seq'))}",
+		)
+		frappe.db.commit()
+		return _result(uuid, "held", message=message)
+
+	row = rows[0]
+
+	# 3. Final entries are immutable: a matching fingerprint replays the stored
+	# outcome, a different one is a duplicate-UUID conflict.
+	if row.get("payload_hash") != entry.get("payload_hash"):
+		return _handle_duplicate_payload(entry, row, device, uuid)
+
+	if row.get("status") in FINAL_STATUSES:
+		frappe.db.rollback()
+		return _stored_outcome(row)
+
+	# 4-5. Validate, build, submit and record the accepted outcome atomically.
+	try:
+		_validate_entry(entry, device, row)
+		invoice = build.build_invoice(entry)
+		invoice.submit()
+		_mark_accepted(entry, device, invoice)
+		doc = invoice.as_dict()
+		invoice_name = invoice.name
+		frappe.db.commit()
+		frappe.clear_messages()
+		return _result(uuid, "accepted", invoice=invoice_name, doc=doc)
+	except Exception as exc:
+		frappe.db.rollback()
+		kind = classify(exc)
+		if kind == "auth":
+			raise
+		if kind == "transient":
+			return _handle_transient(entry, device, exc, uuid)
+		return _handle_permanent(entry, device, exc, interactive, uuid)
