@@ -235,6 +235,26 @@ describe("installTransport", () => {
 		expect(readError).toHaveBeenCalledTimes(1);
 	});
 
+	it("get_items uses the item timeout class, not the read timeout", async () => {
+		const method = "erpnext.selling.page.point_of_sale.point_of_sale.get_items";
+		const { frappe, calls, records } = setup({
+			allowList: new Set([method]),
+		});
+		const error = vi.fn();
+		const promise = frappe.call({
+			method,
+			args: {},
+			error,
+		});
+		await vi.advanceTimersByTimeAsync(2_999);
+		expect(calls[0].abortCount).toBe(0);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(calls[0].abortCount).toBe(1);
+		expect(records).toEqual(["connectivity"]);
+		promise.abort();
+		expect(error).toHaveBeenCalledTimes(1);
+	});
+
 	it("allow-listed read retries then succeeds, callback fired once", async () => {
 		vi.spyOn(Math, "random").mockReturnValue(0.5);
 		const { frappe, calls, records } = setup();

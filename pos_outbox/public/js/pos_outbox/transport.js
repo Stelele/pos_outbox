@@ -29,6 +29,7 @@ export const READ_ALLOW_LIST = new Set([
 ]);
 
 export const ITEM_METHODS = new Set([
+	"erpnext.selling.page.point_of_sale.point_of_sale.get_items",
 	"erpnext.stock.get_item_details.get_item_details",
 	"erpnext.stock.get_item_details.apply_price_list",
 	"erpnext.accounts.doctype.pricing_rule.pricing_rule.apply_pricing_rule",

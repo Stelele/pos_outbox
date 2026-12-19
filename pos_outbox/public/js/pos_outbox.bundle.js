@@ -100,18 +100,28 @@ function reportSelfCheckFailure(missing) {
 }
 
 async function fetchTillConfig() {
-	try {
-		const response = await fetch("/api/method/pos_outbox.api.boot.get_till_config", {
-			method: "GET",
-			credentials: "same-origin",
-			headers: { Accept: "application/json" },
-		});
-		if (!response.ok) return { outbox_mode: "Off" };
-		const data = await response.json();
-		return data?.message || { outbox_mode: "Off" };
-	} catch {
-		return { outbox_mode: "Off" };
+	let lastError = null;
+	for (let attempt = 0; attempt < 3; attempt += 1) {
+		try {
+			const response = await fetch("/api/method/pos_outbox.api.boot.get_till_config", {
+				method: "GET",
+				credentials: "same-origin",
+				headers: { Accept: "application/json" },
+			});
+			if (!response.ok) throw new Error(`Till config HTTP ${response.status}`);
+			const data = await response.json();
+			if (!data?.message || typeof data.message !== "object") {
+				throw new Error("Invalid till config response");
+			}
+			return data.message;
+		} catch (error) {
+			lastError = error;
+			if (attempt < 2) {
+				await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
+			}
+		}
 	}
+	throw lastError ?? new Error("Could not load POS Outbox configuration");
 }
 
 async function rpcFetch(method, args, timeoutMs = SENDER_TIMEOUT_MS) {
@@ -189,15 +199,23 @@ function initPosOutbox() {
 	let hooksInstalled = false;
 	let dependencies = null;
 
-	const configActive = configPromise.then((config) => {
-		const mode = String(config?.outbox_mode || "Off");
-		if (mode === "Off") return null;
-		if (compareVersions(BUILD, config?.min_build || "0.0.0") < 0) {
-			showBanner("POS Outbox disabled: this till's app build is below the server minimum.");
+	const configActive = configPromise
+		.then((config) => {
+			const mode = String(config?.outbox_mode || "Off");
+			if (mode === "Off") return null;
+			if (compareVersions(BUILD, config?.min_build || "0.0.0") < 0) {
+				showBanner("POS Outbox disabled: this till's app build is below the server minimum.");
+				return null;
+			}
+			return config;
+		})
+		.catch((error) => {
+			console.error("[pos_outbox] could not load till config", error);
+			showBanner(
+				"POS Outbox is NOT protecting this till: could not load settings. Check the connection and refresh before selling.",
+			);
 			return null;
-		}
-		return config;
-	});
+		});
 
 	function acceptController(cls) {
 		if (!cls || typeof cls !== "function") return;
@@ -227,6 +245,9 @@ function initPosOutbox() {
 		install()
 			.catch((error) => {
 				console.error("[pos_outbox] hook installation failed", error);
+				showBanner(
+					"POS Outbox is NOT protecting this till: startup failed. Refresh the page before selling.",
+				);
 				installStarted = false;
 			});
 	}
@@ -236,6 +257,8 @@ function initPosOutbox() {
 		const health = new Health();
 		const runtime = { stopSelling: false, stopBlocked: false };
 		let active = true;
+
+		const outbox = await openOutbox();
 		const transportUninstall = installTransport({
 			frappe,
 			health,
@@ -246,8 +269,6 @@ function initPosOutbox() {
 			timeouts: { item: 5000, read: 15000, default: 30000 },
 		});
 		void transportUninstall;
-
-		const outbox = await openOutbox();
 		const cartGuard = createCartGuard({ outbox });
 		const resultCache = new Map();
 		let persisted = false;
@@ -765,7 +786,18 @@ function initPosOutbox() {
 			installStarted = false;
 			return;
 		}
-		dependencies = dependencies || (await buildDependencies(config));
+		if (!dependencies) {
+			try {
+				dependencies = await buildDependencies(config);
+			} catch (error) {
+				console.error("[pos_outbox] outbox could not start", error);
+				showBanner(
+					"POS Outbox is NOT protecting this till: the local outbox could not be opened. Refresh the page before selling.",
+				);
+				installStarted = false;
+				return;
+			}
+		}
 		const result = installPosHooks(proto, dependencies);
 		if (!result?.installed) {
 			installStarted = false;

@@ -342,34 +342,64 @@ export function installPosHooks(proto, deps = {}) {
 	}
 
 	async function finishAccepted(ctrl, result) {
-		const frm = ctrl.frm;
-		if (!frm) return;
-		const doc = await resolveAcceptedDoc(result, frm.doc?.doctype);
-		if (!doc) return;
-		const f = getFrappe();
-		ui.hideModal();
 		try {
-			f?.model?.sync?.(doc);
-			const synced = f?.model?.get_doc?.(doc.doctype, doc.name) || doc;
-			frm.doc = synced;
-			frm.docname = synced.name;
-		} catch (error) {
-			console.error("[pos_outbox] could not sync accepted invoice", error);
+			const frm = ctrl.frm;
+			if (!frm) {
+				ui.msgprint({
+					clear: true,
+					title: "Sale accepted",
+					message: translate(
+						"Sale accepted, but the POS screen is not available. Refresh the page to see the invoice.",
+					),
+					indicator: "orange",
+				});
+				return;
+			}
+			const doc = await resolveAcceptedDoc(result, frm.doc?.doctype);
+			if (!doc) {
+				ui.msgprint({
+					clear: true,
+					title: "Sale accepted",
+					message: translate(
+						"Sale accepted, but the invoice could not be loaded. Retry loading it, or check Recent Orders before taking another sale.",
+					),
+					indicator: "orange",
+					primary_action: {
+						label: "Retry",
+						action: () => {
+							ui.hideModal();
+							finishAccepted(ctrl, result);
+						},
+					},
+				});
+				return;
+			}
+			const f = getFrappe();
+			ui.hideModal();
+			try {
+				f?.model?.sync?.(doc);
+				const synced = f?.model?.get_doc?.(doc.doctype, doc.name) || doc;
+				frm.doc = synced;
+				frm.docname = synced.name;
+			} catch (error) {
+				console.error("[pos_outbox] could not sync accepted invoice", error);
+			}
+			try {
+				ctrl.toggle_components?.(false);
+				ctrl.toggle_submitted_invoice_summary?.(true);
+				ui.showAlert(
+					translate("POS invoice {0} created successfully", [result.doc?.name || result.invoice]),
+					"green",
+					10,
+				);
+			} catch (error) {
+				console.error("[pos_outbox] summary failed", error);
+			}
+			if (runtime.stopSelling) runtime.stopBlocked = true;
+		} finally {
+			ctrl.__outboxSubmitting = false;
+			deps.chip?.refresh?.();
 		}
-		try {
-			ctrl.toggle_components?.(false);
-			ctrl.toggle_submitted_invoice_summary?.(true);
-			ui.showAlert(
-				translate("POS invoice {0} created successfully", [result.doc?.name || result.invoice]),
-				"green",
-				10,
-			);
-		} catch (error) {
-			console.error("[pos_outbox] summary failed", error);
-		}
-		if (runtime.stopSelling) runtime.stopBlocked = true;
-		ctrl.__outboxSubmitting = false;
-		deps.chip?.refresh?.();
 	}
 
 	function finishRejected(ctrl, snapshot, result) {
