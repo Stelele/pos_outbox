@@ -8,7 +8,9 @@ app_license = "mit"
 # Apps
 # ------------------
 
-# required_apps = []
+required_apps = ["erpnext"]
+
+app_include_js = "pos_outbox.bundle.js"
 
 # Each item in the list will be shown as an app in the apps page
 # add_to_apps_screen = [
@@ -96,7 +98,8 @@ app_license = "mit"
 # ------------
 
 # before_install = "pos_outbox.install.before_install"
-# after_install = "pos_outbox.install.after_install"
+after_install = "pos_outbox.setup.custom_fields.ensure_custom_fields"
+after_migrate = "pos_outbox.setup.custom_fields.ensure_custom_fields"
 
 # Uninstallation
 # ------------
@@ -159,13 +162,20 @@ app_license = "mit"
 # ---------------
 # Hook on document methods and events
 
-# doc_events = {
-# 	"*": {
-# 		"on_update": "method",
-# 		"on_cancel": "method",
-# 		"on_trash": "method"
-# 	}
-# }
+doc_events = {
+	"POS Settings": {
+		"validate": "pos_outbox.settings.validate_pos_settings",
+	},
+	"POS Invoice": {
+		"before_insert": "pos_outbox.settings.clear_outbox_fields_on_amend",
+	},
+	"POS Closing Entry": {
+		"validate": "pos_outbox.gate.validate_closing",
+	},
+	"POS Opening Entry": {
+		"before_cancel": "pos_outbox.gate.prevent_cancel_while_blocked",
+	},
+}
 
 # Scheduled Tasks
 # ---------------
@@ -188,6 +198,19 @@ app_license = "mit"
 # 	],
 # }
 
+scheduler_events = {
+	"cron": {
+		"*/10 * * * *": [
+			"pos_outbox.tasks.detect_seq_gaps",
+			"pos_outbox.tasks.detect_long_unsynced",
+			"pos_outbox.tasks.alert_blocked_closings",
+		],
+	},
+	"daily": [
+		"pos_outbox.tasks.send_digest",
+	],
+}
+
 # Testing
 # -------
 
@@ -203,10 +226,10 @@ app_license = "mit"
 
 # Overriding Methods
 # ------------------------------
-#
-# override_whitelisted_methods = {
-# 	"frappe.desk.doctype.event.event.get_events": "pos_outbox.event.get_events"
-# }
+
+override_whitelisted_methods = {
+	"erpnext.selling.page.point_of_sale.point_of_sale.get_past_order_list": "pos_outbox.overrides.past_orders.get_past_order_list"
+}
 #
 # each overriding function accepts a `data` argument;
 # generated from the base implementation of the doctype dashboard,
@@ -278,4 +301,3 @@ app_license = "mit"
 # ------------
 # List of apps whose translatable strings should be excluded from this app's translations.
 # ignore_translatable_strings_from = []
-

@@ -1,0 +1,157 @@
+{
+ "actions": [],
+ "allow_import": 0,
+ "autoname": "UUID",
+ "creation": "2026-12-19 00:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "code",
+  "company",
+  "pos_profile",
+  "registered_by",
+  "user_agent",
+  "column_break_secrets",
+  "secret_hash",
+  "previous_secret_hash",
+  "section_break_tracking",
+  "highest_seq_created",
+  "highest_seq_accepted",
+  "last_seen",
+  "persisted",
+  "build",
+  "status"
+ ],
+ "fields": [
+  {
+   "fieldname": "code",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Code",
+   "reqd": 1
+  },
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Company",
+   "options": "Company",
+   "reqd": 1
+  },
+  {
+   "fieldname": "pos_profile",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "POS Profile",
+   "options": "POS Profile",
+   "reqd": 1
+  },
+  {
+   "fieldname": "registered_by",
+   "fieldtype": "Link",
+   "label": "Registered By",
+   "options": "User"
+  },
+  {
+   "fieldname": "user_agent",
+   "fieldtype": "Data",
+   "label": "User Agent"
+  },
+  {
+   "fieldname": "column_break_secrets",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "secret_hash",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Secret Hash",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "previous_secret_hash",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Previous Secret Hash",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_break_tracking",
+   "fieldtype": "Section Break"
+  },
+  {
+   "default": "0",
+   "fieldname": "highest_seq_created",
+   "fieldtype": "Int",
+   "label": "Highest Seq Created"
+  },
+  {
+   "default": "0",
+   "fieldname": "highest_seq_accepted",
+   "fieldtype": "Int",
+   "label": "Highest Seq Accepted"
+  },
+  {
+   "fieldname": "last_seen",
+   "fieldtype": "Datetime",
+   "label": "Last Seen"
+  },
+  {
+   "default": "0",
+   "fieldname": "persisted",
+   "fieldtype": "Check",
+   "label": "Persisted"
+  },
+  {
+   "fieldname": "build",
+   "fieldtype": "Data",
+   "label": "Build"
+  },
+  {
+   "default": "Active",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Status",
+   "options": "Active\nRetired"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-19 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "POS Outbox",
+ "name": "POS Till Device",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}

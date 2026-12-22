@@ -1,0 +1,193 @@
+{
+ "actions": [],
+ "allow_import": 0,
+ "autoname": "format:PSW-{#####}",
+ "creation": "2026-12-19 00:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "warning_type",
+  "severity",
+  "pos_profile",
+  "device",
+  "cashier",
+  "amount",
+  "till_receipt_no",
+  "pos_invoice",
+  "outbox_entry",
+  "column_break_meta",
+  "status",
+  "emailed",
+  "resolved_by",
+  "resolved_at",
+  "dedupe_key",
+  "section_break_message",
+  "message",
+  "what_to_do",
+  "note",
+  "section_break_details",
+  "details"
+ ],
+ "fields": [
+  {
+   "fieldname": "warning_type",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Warning Type",
+   "reqd": 1
+  },
+  {
+   "default": "money_at_risk",
+   "fieldname": "severity",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Severity",
+   "options": "money_at_risk\ninformation",
+   "reqd": 1
+  },
+  {
+   "fieldname": "pos_profile",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "POS Profile",
+   "options": "POS Profile"
+  },
+  {
+   "fieldname": "device",
+   "fieldtype": "Link",
+   "label": "Device",
+   "options": "POS Till Device"
+  },
+  {
+   "fieldname": "cashier",
+   "fieldtype": "Link",
+   "label": "Cashier",
+   "options": "User"
+  },
+  {
+   "fieldname": "amount",
+   "fieldtype": "Currency",
+   "label": "Amount"
+  },
+  {
+   "fieldname": "till_receipt_no",
+   "fieldtype": "Data",
+   "label": "Till Receipt No"
+  },
+  {
+   "fieldname": "pos_invoice",
+   "fieldtype": "Link",
+   "label": "POS Invoice",
+   "options": "POS Invoice"
+  },
+  {
+   "fieldname": "outbox_entry",
+   "fieldtype": "Link",
+   "label": "Outbox Entry",
+   "options": "POS Outbox Entry"
+  },
+  {
+   "fieldname": "column_break_meta",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "open",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Status",
+   "options": "open\nchecked\nreleased\nposted\nnoted"
+  },
+  {
+   "default": "0",
+   "fieldname": "emailed",
+   "fieldtype": "Check",
+   "label": "Emailed",
+   "read_only": 1
+  },
+  {
+   "fieldname": "resolved_by",
+   "fieldtype": "Link",
+   "label": "Resolved By",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "resolved_at",
+   "fieldtype": "Datetime",
+   "label": "Resolved At",
+   "read_only": 1
+  },
+  {
+   "fieldname": "dedupe_key",
+   "fieldtype": "Data",
+   "label": "Dedupe Key",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "section_break_message",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "message",
+   "fieldtype": "Text",
+   "label": "Message"
+  },
+  {
+   "fieldname": "what_to_do",
+   "fieldtype": "Small Text",
+   "label": "What To Do"
+  },
+  {
+   "fieldname": "note",
+   "fieldtype": "Small Text",
+   "label": "Note"
+  },
+  {
+   "fieldname": "section_break_details",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "details",
+   "fieldtype": "JSON",
+   "label": "Details"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-19 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "POS Outbox",
+ "name": "POS Sync Warning",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}

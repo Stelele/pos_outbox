@@ -1,0 +1,301 @@
+import uuid
+
+import frappe
+from frappe.utils import get_datetime
+
+from pos_outbox.api.device import heartbeat, register_device, verify_device
+from pos_outbox.ingest.canonical import payload_hash
+from pos_outbox.tests.fixtures import OutboxFixtureBed
+
+# sha256 of '{"a":"1","b":[{"x":"1.5","y":"z"}]}'
+PAYLOAD_HASH_FIXTURE = "67329794277157d4420ba86e139830ec4e88708e9bb6b06819176719fb2fa5d0"
+
+
+class TestDevice(OutboxFixtureBed):
+	def _register(self, device_uuid, user_agent="pos_outbox-test"):
+		return register_device(device_uuid, self.profile.name, user_agent)
+
+	@staticmethod
+	def _new_uuid():
+		return str(uuid.uuid4())
+
+	def _next_code_number(self):
+		existing = frappe.get_all("POS Till Device", filters={"company": self.profile.company}, pluck="code")
+		numbers = []
+		for code in existing:
+			if code and code.startswith("T") and code[1:].isdigit():
+				numbers.append(int(code[1:]))
+		return max(numbers, default=0) + 1
+
+	def _heartbeat(self, registration, opening_entry, secret=None, **overrides):
+		args = {
+			"device": registration["device"],
+			"secret": secret or registration["secret"],
+			"opening_entry": opening_entry,
+			"waiting_count": 0,
+			"waiting_amount": 0.0,
+			"highest_seq_created": 0,
+			"oldest_waiting": None,
+			"build": "test-build",
+			"schema_version": 1,
+			"persisted": 0,
+		}
+		args.update(overrides)
+		return heartbeat(**args)
+
+	def test_register_assigns_sequential_codes(self):
+		start = self._next_code_number()
+		first_uuid = self._new_uuid()
+		second_uuid = self._new_uuid()
+
+		first = self._register(first_uuid)
+		second = self._register(second_uuid)
+
+		self.assertEqual(first["device"], first_uuid)
+		self.assertEqual(second["device"], second_uuid)
+		self.assertEqual(first["code"], f"T{start}")
+		self.assertEqual(second["code"], f"T{start + 1}")
+		self.assertEqual(first["highest_seq_accepted"], 0)
+		self.assertEqual(second["highest_seq_accepted"], 0)
+		self.assertTrue(first["secret"])
+		self.assertTrue(second["secret"])
+
+	def test_register_is_idempotent(self):
+		device_uuid = self._new_uuid()
+		first = self._register(device_uuid, user_agent="browser-one")
+		second = self._register(device_uuid, user_agent="browser-two")
+
+		self.assertEqual(first["device"], device_uuid)
+		self.assertEqual(second["device"], device_uuid)
+		self.assertEqual(second["code"], first["code"])
+		self.assertNotEqual(second["secret"], first["secret"])
+		self.assertEqual(frappe.db.count("POS Till Device", {"name": device_uuid}), 1)
+
+	def test_reregister_existing_device_rotates_secret_without_warning(self):
+		device_uuid = self._new_uuid()
+		first = self._register(device_uuid, user_agent="browser-one")
+
+		second = self._register(device_uuid, user_agent="browser-two")
+
+		self.assertEqual(second["device"], first["device"])
+		self.assertEqual(second["code"], first["code"])
+		self.assertNotEqual(second["secret"], first["secret"])
+		self.assertEqual(
+			frappe.db.count("POS Sync Warning", {"warning_type": "device_clone", "device": device_uuid}),
+			0,
+		)
+
+	def test_register_device_rejects_guest_and_website_users(self):
+		previous_user = frappe.session.user
+		try:
+			frappe.session.user = "Guest"
+			with self.assertRaises(frappe.PermissionError):
+				self._register(self._new_uuid())
+
+			website_user = frappe.get_doc(
+				{
+					"doctype": "User",
+					"email": f"pos_outbox_website_{uuid.uuid4().hex[:10]}@example.com",
+					"first_name": "Website User",
+				}
+			).insert(ignore_permissions=True)
+			self.addCleanup(
+				frappe.delete_doc,
+				"User",
+				website_user.name,
+				ignore_permissions=True,
+				force=True,
+			)
+			self.assertEqual(website_user.user_type, "Website User")
+
+			frappe.session.user = website_user.name
+			with self.assertRaises(frappe.PermissionError):
+				self._register(self._new_uuid())
+		finally:
+			frappe.session.user = previous_user
+
+	def test_codes_never_reused(self):
+		start = self._next_code_number()
+		first = self._register(self._new_uuid())
+		second = self._register(self._new_uuid())
+		self.assertEqual(first["code"], f"T{start}")
+		self.assertEqual(second["code"], f"T{start + 1}")
+
+		frappe.db.set_value("POS Till Device", second["device"], "status", "Retired")
+		third = self._register(self._new_uuid())
+
+		self.assertEqual(third["code"], f"T{start + 2}")
+		self.assertEqual(
+			frappe.db.count(
+				"POS Till Device",
+				{"company": self.profile.company, "code": third["code"]},
+			),
+			1,
+		)
+
+	def test_two_companies_both_get_t1(self):
+		second_company = "_Test Company 1"
+		second_profile = self._create_profile_for_company(second_company)
+
+		first = self._register(self._new_uuid())
+		second = register_device(self._new_uuid(), second_profile.name, "pos_outbox-test")
+
+		self.assertEqual(first["code"], "T1")
+		self.assertEqual(second["code"], "T1")
+		self.assertEqual(
+			frappe.db.count("POS Till Device", {"company": self.profile.company, "code": "T1"}), 1
+		)
+		self.assertEqual(frappe.db.count("POS Till Device", {"company": second_company, "code": "T1"}), 1)
+
+	def _create_profile_for_company(self, company):
+		write_off = frappe.db.get_value(
+			"Account",
+			{"company": company, "is_group": 0, "root_type": "Expense", "disabled": 0},
+			"name",
+			order_by="creation",
+		)
+		profile_name = "OBOX Profile " + uuid.uuid4().hex[:10]
+		return frappe.get_doc(
+			{
+				"doctype": "POS Profile",
+				"name": profile_name,
+				"pos_profile_name": profile_name,
+				"company": company,
+				"warehouse": frappe.db.get_value(
+					"Warehouse",
+					{"company": company, "is_group": 0, "disabled": 0},
+					"name",
+					order_by="creation",
+				),
+				"currency": frappe.db.get_value("Company", company, "default_currency"),
+				"write_off_account": write_off,
+				"write_off_cost_center": frappe.db.get_value(
+					"Cost Center", {"company": company, "is_group": 0}, "name", order_by="creation"
+				),
+				"payments": [
+					{
+						"default": 1,
+						"mode_of_payment": "Cash",
+						"default_account": frappe.db.get_value(
+							"Account",
+							{"account_type": "Cash", "company": company, "is_group": 0},
+							"name",
+							order_by="creation",
+						),
+					}
+				],
+			}
+		).insert(ignore_permissions=True)
+
+	def test_verify_accepts_current_and_previous_secret(self):
+		registration = self._register(self._new_uuid())
+		opening_entry = self.open_pos()
+
+		first_secret = registration["secret"]
+		second_secret = self._heartbeat(registration, opening_entry, highest_seq_created=1)["secret"]
+		self.assertNotEqual(second_secret, first_secret)
+
+		self.assertEqual(verify_device(registration["device"], first_secret).name, registration["device"])
+		self.assertEqual(verify_device(registration["device"], second_secret).name, registration["device"])
+
+		third_secret = self._heartbeat(
+			registration, opening_entry, secret=second_secret, highest_seq_created=1
+		)["secret"]
+		self.assertEqual(verify_device(registration["device"], second_secret).name, registration["device"])
+		self.assertEqual(verify_device(registration["device"], third_secret).name, registration["device"])
+		with self.assertRaises(frappe.AuthenticationError):
+			verify_device(registration["device"], first_secret)
+
+	def test_verify_rejects_stale_secret(self):
+		registration = self._register(self._new_uuid())
+
+		with self.assertRaises(frappe.AuthenticationError):
+			verify_device(registration["device"], "not-the-real-secret")
+
+	def test_heartbeat_upserts_device_session(self):
+		registration = self._register(self._new_uuid())
+		opening_entry = self.open_pos()
+
+		first = self._heartbeat(
+			registration,
+			opening_entry,
+			waiting_count=1,
+			waiting_amount=100.0,
+			highest_seq_created=5,
+			build="build-1",
+			persisted=1,
+		)
+		self.assertIsInstance(first["server_time"], str)
+		self.assertTrue(first["server_time"])
+		self.assertEqual(first["stop_selling"], False)
+		self.assertEqual(first["opening_status"], "Open")
+		self.assertEqual(first["held_outcomes"], [])
+
+		device_row = frappe.db.get_value(
+			"POS Till Device",
+			registration["device"],
+			["highest_seq_created", "last_seen", "build", "persisted"],
+			as_dict=True,
+		)
+		self.assertEqual(device_row.highest_seq_created, 5)
+		self.assertIsNotNone(device_row.last_seen)
+		self.assertEqual(device_row.build, "build-1")
+		self.assertEqual(device_row.persisted, 1)
+
+		oldest = "2026-12-19 10:00:00"
+		second = self._heartbeat(
+			registration,
+			opening_entry,
+			secret=first["secret"],
+			waiting_count=2,
+			waiting_amount=250.5,
+			highest_seq_created=3,
+			oldest_waiting=oldest,
+			build="build-2",
+			schema_version=1,
+			persisted=1,
+			storage_estimate={"usage": 1024},
+		)
+		self.assertEqual(second["opening_status"], "Open")
+
+		sessions = frappe.get_all(
+			"POS Device Session",
+			filters={"device": registration["device"], "opening_entry": opening_entry},
+			fields=[
+				"name",
+				"last_seen",
+				"waiting_count",
+				"waiting_amount",
+				"highest_seq_created",
+				"highest_seq_accepted",
+				"oldest_waiting",
+			],
+		)
+		self.assertEqual(len(sessions), 1)
+		session = sessions[0]
+		self.assertIsNotNone(session.last_seen)
+		self.assertEqual(session.waiting_count, 2)
+		self.assertEqual(session.waiting_amount, 250.5)
+		self.assertEqual(session.highest_seq_created, 5)
+		self.assertEqual(session.highest_seq_accepted, 0)
+		self.assertEqual(get_datetime(session.oldest_waiting), get_datetime(oldest))
+
+		device_row = frappe.db.get_value(
+			"POS Till Device",
+			registration["device"],
+			["highest_seq_created", "last_seen", "build"],
+			as_dict=True,
+		)
+		self.assertEqual(device_row.highest_seq_created, 5)
+		self.assertIsNotNone(device_row.last_seen)
+		self.assertEqual(device_row.build, "build-2")
+
+	def test_payload_hash_is_key_order_independent(self):
+		self.assertEqual(
+			payload_hash({"a": 1, "b": [{"x": 1.5, "y": "z"}]}),
+			PAYLOAD_HASH_FIXTURE,
+		)
+		self.assertEqual(
+			payload_hash({"b": [{"y": "z", "x": 1.50}], "a": 1}),
+			PAYLOAD_HASH_FIXTURE,
+		)
