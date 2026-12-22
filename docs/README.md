@@ -4,6 +4,7 @@ Everything we read, measured, decided and rejected on the way to this app. Start
 
 ## design/
 - `2026-12-18-pos-outbox-design.md` — **the design, rev 2 (approved 2026-12-19).** Decisions, releases, acceptance. Start here.
+- `2026-12-22-pos-outbox-visual-guide-design.md` — the short design for the visual guide (screenshots + videos).
 - `2026-12-18-pos-outbox-dashboard-handover.md` — what the erpnext-dashboard (awesome_dashboard) must show and call: warnings, owner actions, till status.
 - `reviews/2026-12-18-pos-outbox-design-rev1.md` — rev 1 of the design, superseded by rev 2.
 - `reviews/2026-12-18-review-1-data-integrity.md` — adversarial review: data loss, duplicates, IndexedDB durability.
@@ -12,7 +13,11 @@ Everything we read, measured, decided and rejected on the way to this app. Start
 
 ## plans/
 - `2026-12-19-pos-outbox-release-1a.md` — implementation plan for release 1a (14 tasks).
+- `2026-12-22-pos-outbox-visual-guide.md` — implementation plan for the visual guide.
 - `HANDOVER.md` — where the work stands and how to continue it.
+
+## guide/
+- `2026-12-22-pos-outbox-visual-guide.md` — setup walkthrough with screenshots, what the cashier sees, and the videos (a sale on a bad link, the owner view). Media lives in `media/` and `screenshots/`.
 
 ## background/
 - `pos-offline-middleware-research.md` — the original research: why ERPNext dropped offline POS, 22 historical lessons (cited L#).
