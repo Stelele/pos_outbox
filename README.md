@@ -12,6 +12,13 @@ dashboard. Selling with no internet at all is release 1b.
 Full design, reviews and research are in [`docs/`](docs/README.md); start with
 [`docs/design/2026-12-18-pos-outbox-design.md`](docs/design/2026-12-18-pos-outbox-design.md).
 
+## See it in action
+
+![A sale on a bad link](docs/media/outbox-sale-bad-link.gif)
+
+The [visual guide](docs/guide/2026-12-22-pos-outbox-visual-guide.md) has both videos (a sale on a
+bad link and the owner view), the setup walkthrough with screenshots, and what the cashier sees.
+
 ## Settings
 
 All live on **POS Settings** (custom fields added by this app):
@@ -31,6 +38,9 @@ All live on **POS Settings** (custom fields added by this app):
 
 Saving `outbox_mode = Safe` is refused unless steps 1 and 2 are already true. `Off` is a
 passthrough and needs neither.
+
+The same steps with screenshots are in the
+[visual guide](docs/guide/2026-12-22-pos-outbox-visual-guide.md#setup-at-a-glance).
 
 ## Kill switch
 
