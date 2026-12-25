@@ -182,9 +182,12 @@ per-client sequence, idempotent ingest, per-item acks, effects and sequence comm
 - npm `uuid` `v7()` (uses `crypto.getRandomValues`, works on plain http). Bundled via esbuild.
 - **One ID per sale, minted when the sale is committed to the outbox, before any send**; reused
   on every retry, reload and resync. Never per HTTP request (F4).
-- Server: **POS Outbox Entry**, `autoname: "UUID"` → client UUID is the primary key (native
-  MariaDB `uuid`). Entries are **never deleted by any job** (keys must outlive any offline period;
-  Stripe's 24 h retention would be unsafe here, S§).
+- Server: **POS Outbox Entry**, the client UUID is the primary key (`name`, a regular
+  `VARCHAR(140)` set by the doctype controller's `autoname` method). It deliberately does not use
+  Frappe's `autoname: "UUID"`: that creates a native MariaDB `uuid` column, which only exists on
+  MariaDB 11.4+ and fails installation on older MariaDB (including Frappe Cloud benches). Entries
+  are **never deleted by any job** (keys must outlive any offline period; Stripe's 24 h retention
+  would be unsafe here, S§).
 - Each entry stores a **payload hash**: same UUID with a different payload → held + warning (S§, Stripe 409 pattern).
 - UUID timestamp never used for posting date or ordering (RFC 9562: no clock guarantee).
 - UUID answers "duplicate?"; till seq answers "missing?" (L9). Bailis' temporary-ID → real-ID

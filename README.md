@@ -86,6 +86,9 @@ BROWSER=firefox node outbox_acceptance.mjs
 
 ## Installation
 
+Requires Frappe/ERPNext 16 (Python 3.14). Works on any MariaDB version Frappe v16 supports:
+UUID keys are stored in regular `VARCHAR` primary keys, not MariaDB 11.4+'s native `uuid` type.
+
 ```bash
 cd $PATH_TO_YOUR_BENCH
 bench get-app $URL_OF_THIS_REPO --branch version-16
