@@ -7,7 +7,8 @@ durable IndexedDB outbox on the till with a client-generated UUIDv7, sent to an 
 ingest that commits one sale per transaction, and only shown as complete once the server confirms.
 A session cannot close while a till still holds unsent sales (two-phase closing gate). Unusual sync
 events become a **POS Sync Warning** that the owner is emailed about and can act on from the
-dashboard. Selling with no internet at all is release 1b.
+dashboard. Selling with no internet at all is release 1b (planned in
+[`docs/plans/2026-12-22-pos-outbox-release-1b.md`](docs/plans/2026-12-22-pos-outbox-release-1b.md)).
 
 Full design, reviews and research are in [`docs/`](docs/README.md); start with
 [`docs/design/2026-12-18-pos-outbox-design.md`](docs/design/2026-12-18-pos-outbox-design.md).
