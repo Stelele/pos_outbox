@@ -85,6 +85,17 @@ class TestDevice(OutboxFixtureBed):
 			0,
 		)
 
+	def test_register_rejects_invalid_device_uuid(self):
+		with self.assertRaises(frappe.ValidationError):
+			self._register("not-a-uuid")
+
+	def test_uuid_doctypes_use_portable_varchar_primary_keys(self):
+		# autoname "UUID" asks MariaDB for a native uuid column (11.4+ only)
+		# and fails the install on older MariaDB, e.g. Frappe Cloud benches.
+		for doctype in ("POS Till Device", "POS Outbox Entry"):
+			self.assertNotEqual(frappe.get_meta(doctype).autoname, "UUID")
+			self.assertTrue(frappe.db.get_column_type(doctype, "name").startswith("varchar"))
+
 	def test_register_device_rejects_guest_and_website_users(self):
 		previous_user = frappe.session.user
 		try:
