@@ -202,8 +202,21 @@ class TestSettings(IntegrationTestCase):
 		doc.save(ignore_permissions=True)
 		self.assertTrue(outbox_settings.offline_selling_enabled())
 
+		doc = frappe.get_single("POS Settings")
+		doc.invoice_type = "POS Invoice"
+		doc.outbox_mode = "Safe"
+		doc.save(ignore_permissions=True)
+		self.assertFalse(outbox_settings.offline_selling_enabled())
+
+		doc = frappe.get_single("POS Settings")
+		doc.invoice_type = "POS Invoice"
+		doc.outbox_mode = "Off"
+		doc.save(ignore_permissions=True)
+		self.assertFalse(outbox_settings.offline_selling_enabled())
+
 	def test_offline_time_limit_hours_precedence(self):
 		frappe.db.set_single_value("POS Settings", "offline_time_limit_hours", 6.0)
+		self.assertEqual(outbox_settings.offline_time_limit_hours(), 6.0)
 		profile_name = "OBOX Settings Profile " + frappe.generate_hash(length=8)
 		company = "_Test Company"
 		profile = frappe.get_doc(
@@ -245,5 +258,6 @@ class TestSettings(IntegrationTestCase):
 			frappe.db.set_value("POS Profile", profile.name, "offline_time_limit_hours", 0)
 			frappe.db.set_single_value("POS Settings", "offline_time_limit_hours", 0)
 			self.assertEqual(outbox_settings.offline_time_limit_hours(profile.name), 4.0)
+			self.assertEqual(outbox_settings.offline_time_limit_hours(), 4.0)
 		finally:
 			frappe.delete_doc("POS Profile", profile.name, ignore_permissions=True, force=True)
