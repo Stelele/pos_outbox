@@ -2,6 +2,7 @@ import frappe
 from frappe.tests import IntegrationTestCase
 from frappe.utils import cint
 
+from pos_outbox import settings as outbox_settings
 from pos_outbox.settings import clear_outbox_fields_on_amend
 from pos_outbox.setup.custom_fields import ensure_custom_fields
 
@@ -29,6 +30,9 @@ class TestSettings(IntegrationTestCase):
 		self._previous_settings = {
 			"invoice_type": frappe.db.get_single_value("POS Settings", "invoice_type"),
 			"outbox_mode": frappe.db.get_single_value("POS Settings", "outbox_mode"),
+			"offline_time_limit_hours": frappe.db.get_single_value(
+				"POS Settings", "offline_time_limit_hours"
+			),
 			"allow_negative_stock": frappe.db.get_single_value("Stock Settings", "allow_negative_stock"),
 		}
 
@@ -38,6 +42,11 @@ class TestSettings(IntegrationTestCase):
 		)
 		frappe.db.set_single_value(
 			"POS Settings", "outbox_mode", self._previous_settings["outbox_mode"] or "Off"
+		)
+		frappe.db.set_single_value(
+			"POS Settings",
+			"offline_time_limit_hours",
+			self._previous_settings["offline_time_limit_hours"],
 		)
 		frappe.db.set_single_value(
 			"Stock Settings",
@@ -67,7 +76,10 @@ class TestSettings(IntegrationTestCase):
 			self.assertEqual(field.no_copy, 1)
 			self.assertEqual(field.read_only, 1)
 
-		self.assertEqual(frappe.get_meta("POS Settings").get_field("outbox_mode").options, "Off\nSafe")
+		self.assertEqual(
+			frappe.get_meta("POS Settings").get_field("outbox_mode").options,
+			"Off\nSafe\nSafe + offline selling",
+		)
 		self.assertEqual(frappe.get_meta("POS Settings").get_field("outbox_mode").default, "Off")
 		self.assertIsNotNone(frappe.get_meta("POS Settings").get_field("offline_time_limit_hours"))
 		self.assertIsNotNone(frappe.get_meta("POS Settings").get_field("alert_emails"))
@@ -135,3 +147,103 @@ class TestSettings(IntegrationTestCase):
 
 		self.assertFalse(doc.pos_outbox_id)
 		self.assertFalse(doc.till_receipt_no)
+
+	def test_outbox_mode_options_include_offline_selling(self):
+		self.assertEqual(
+			frappe.get_meta("POS Settings").get_field("outbox_mode").options,
+			"Off\nSafe\nSafe + offline selling",
+		)
+
+	def test_existing_custom_field_gains_offline_option(self):
+		frappe.db.set_value(
+			"Custom Field",
+			{"dt": "POS Settings", "fieldname": "outbox_mode"},
+			"options",
+			"Off\nSafe",
+		)
+		frappe.clear_cache(doctype="POS Settings")
+
+		ensure_custom_fields()
+
+		self.assertEqual(
+			frappe.db.get_value(
+				"Custom Field", {"dt": "POS Settings", "fieldname": "outbox_mode"}, "options"
+			),
+			"Off\nSafe\nSafe + offline selling",
+		)
+		self.assertEqual(
+			frappe.get_meta("POS Settings").get_field("outbox_mode").options,
+			"Off\nSafe\nSafe + offline selling",
+		)
+
+	def test_offline_selling_requires_pos_invoice_and_negative_stock(self):
+		frappe.db.set_single_value("Stock Settings", "allow_negative_stock", 1)
+		frappe.db.set_single_value("POS Settings", "invoice_type", "Sales Invoice")
+		doc = frappe.get_single("POS Settings")
+		doc.invoice_type = "Sales Invoice"
+		doc.outbox_mode = "Safe + offline selling"
+		with self.assertRaises(frappe.ValidationError) as raised:
+			doc.save(ignore_permissions=True)
+		self.assertIn("POS Invoice", str(raised.exception))
+
+		frappe.db.set_single_value("POS Settings", "invoice_type", "POS Invoice")
+		frappe.db.set_single_value("Stock Settings", "allow_negative_stock", 0)
+		doc = frappe.get_single("POS Settings")
+		doc.invoice_type = "POS Invoice"
+		doc.outbox_mode = "Safe + offline selling"
+		with self.assertRaises(frappe.ValidationError) as raised:
+			doc.save(ignore_permissions=True)
+		self.assertIn("negative stock", str(raised.exception))
+
+		frappe.db.set_single_value("Stock Settings", "allow_negative_stock", 1)
+		doc = frappe.get_single("POS Settings")
+		doc.invoice_type = "POS Invoice"
+		doc.outbox_mode = "Safe + offline selling"
+		doc.save(ignore_permissions=True)
+		self.assertTrue(outbox_settings.offline_selling_enabled())
+
+	def test_offline_time_limit_hours_precedence(self):
+		frappe.db.set_single_value("POS Settings", "offline_time_limit_hours", 6.0)
+		profile_name = "OBOX Settings Profile " + frappe.generate_hash(length=8)
+		company = "_Test Company"
+		profile = frappe.get_doc(
+			{
+				"doctype": "POS Profile",
+				"name": profile_name,
+				"pos_profile_name": profile_name,
+				"company": company,
+				"warehouse": "Stores - _TC",
+				"currency": frappe.db.get_value("Company", company, "default_currency"),
+				"selling_price_list": "Standard Selling",
+				"write_off_account": frappe.db.get_value(
+					"Account",
+					{"company": company, "is_group": 0, "root_type": "Expense", "disabled": 0},
+					"name",
+					order_by="creation",
+				),
+				"write_off_cost_center": frappe.db.get_value(
+					"Cost Center", {"company": company, "is_group": 0}, "name", order_by="creation"
+				),
+				"payments": [
+					{
+						"default": 1,
+						"mode_of_payment": "Cash",
+						"default_account": frappe.db.get_value(
+							"Account", {"account_type": "Cash", "company": company}, "name"
+						),
+					}
+				],
+			}
+		).insert(ignore_permissions=True)
+
+		try:
+			self.assertEqual(outbox_settings.offline_time_limit_hours(profile.name), 6.0)
+
+			frappe.db.set_value("POS Profile", profile.name, "offline_time_limit_hours", 1.5)
+			self.assertEqual(outbox_settings.offline_time_limit_hours(profile.name), 1.5)
+
+			frappe.db.set_value("POS Profile", profile.name, "offline_time_limit_hours", 0)
+			frappe.db.set_single_value("POS Settings", "offline_time_limit_hours", 0)
+			self.assertEqual(outbox_settings.offline_time_limit_hours(profile.name), 4.0)
+		finally:
+			frappe.delete_doc("POS Profile", profile.name, ignore_permissions=True, force=True)

@@ -1,9 +1,31 @@
 import frappe
 from frappe import _
 
+MODE_OFF = "Off"
+MODE_SAFE = "Safe"
+MODE_OFFLINE = "Safe + offline selling"
+DEFAULT_OFFLINE_TIME_LIMIT_HOURS = 4.0
+
 
 def outbox_mode() -> str:
 	return frappe.db.get_single_value("POS Settings", "outbox_mode") or "Off"
+
+
+def offline_selling_enabled() -> bool:
+	return outbox_mode() == MODE_OFFLINE
+
+
+def offline_time_limit_hours(pos_profile: str | None = None) -> float:
+	if pos_profile:
+		profile_limit = frappe.db.get_value("POS Profile", pos_profile, "offline_time_limit_hours")
+		if profile_limit and profile_limit > 0:
+			return float(profile_limit)
+
+	settings_limit = frappe.db.get_single_value("POS Settings", "offline_time_limit_hours")
+	if settings_limit and settings_limit > 0:
+		return float(settings_limit)
+
+	return DEFAULT_OFFLINE_TIME_LIMIT_HOURS
 
 
 def validate_pos_settings(doc, method=None) -> None:
