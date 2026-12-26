@@ -77,6 +77,18 @@ describe("Outbox store", () => {
 		expect(pending.map((entry) => entry.seq)).toEqual([1, 2]);
 	});
 
+	it("commitSale stores an optional receipt snapshot on the entry", async () => {
+		const { outbox } = await freshOutbox();
+		const receipt = { customer: "CUST-1", items: [{ item_name: "Tea", qty: 1 }], grand_total: 10 };
+		const offline = await outbox.commitSale(sale({ mode: "offline", receipt }));
+		expect(offline.receipt).toEqual(receipt);
+		const [stored] = await outbox.pending();
+		expect(stored.receipt).toEqual(receipt);
+
+		const online = await outbox.commitSale(sale({ sale_time: "2026-12-19 10:01:00" }));
+		expect("receipt" in online).toBe(false);
+	});
+
 	it("commitSale stores the canonical payload hash matching Python", async () => {
 		const { outbox } = await freshOutbox();
 		const payload = { a: 1, b: [{ x: 1.5, y: "z" }] };

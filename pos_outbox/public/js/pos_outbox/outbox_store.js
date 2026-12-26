@@ -207,6 +207,7 @@ export class Outbox {
 		pos_profile,
 		mode = "online",
 		sale_time,
+		receipt = null,
 	} = {}) {
 		if (this._commitInFlight) throw new Error("commit_in_progress");
 		this._commitInFlight = true;
@@ -251,6 +252,7 @@ export class Outbox {
 								status: "pending",
 								created_at: new Date().toISOString(),
 							};
+							if (receipt && typeof receipt === "object") entry.receipt = receipt;
 
 							entriesStore.put(entry);
 							metaStore.put({ key: "next_seq", value: seq + 1 });

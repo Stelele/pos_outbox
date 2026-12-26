@@ -29,6 +29,8 @@ export function createChip({
 	win = globalThis.window,
 	intervalMs = 1000,
 	isVisible = () => true,
+	getOfflineStatus = null,
+	offlineSelling = false,
 } = {}) {
 	const el = doc.createElement("div");
 	el.id = "pos-outbox-chip";
@@ -59,12 +61,57 @@ export function createChip({
 
 	function render() {
 		const state = health?.state || "online";
-		const base = translate(LABELS[state] || LABELS.online);
-		const suffix = waitingCount > 0 ? ` · ${waitingCount} waiting` : "";
+		const canOffline =
+			typeof offlineSelling === "function" ? Boolean(offlineSelling()) : Boolean(offlineSelling);
+		let offlineStatus = null;
+		if (state !== "online" && canOffline && typeof getOfflineStatus === "function") {
+			try {
+				offlineStatus = getOfflineStatus();
+			} catch {
+				offlineStatus = null;
+			}
+		}
+		let base = translate(LABELS[state] || LABELS.online);
+		let suffix = waitingCount > 0 ? ` · ${waitingCount} waiting` : "";
+		let color = COLORS[state] || COLORS.online;
+		let offlineState = "";
+		if (state !== "online" && canOffline && offlineStatus) {
+			const clockState = offlineStatus.state;
+			if (clockState === "tampered") {
+				base = translate(MSG.OFFLINE_CLOCK_TAMPERED);
+				suffix = "";
+				color = COLORS.offline;
+				offlineState = "tampered";
+			} else if (clockState === "day_end") {
+				base = translate(MSG.OFFLINE_DAY_END);
+				suffix = "";
+				color = COLORS.offline;
+				offlineState = "day_end";
+			} else if (clockState === "reached") {
+				base = translate(MSG.OFFLINE_TOO_LONG);
+				suffix = "";
+				color = COLORS.offline;
+				offlineState = "reached";
+			} else if (
+				clockState === "ok" &&
+				Number.isFinite(Number(offlineStatus.minutes_left)) &&
+				Number(offlineStatus.minutes_left) <= 60
+			) {
+				base = translate(MSG.OFFLINE_TIME_LEFT, [offlineStatus.minutes_left]);
+				color = Number(offlineStatus.minutes_left) <= 10 ? COLORS.offline : "#b35c00";
+				offlineState = "countdown";
+			} else if (clockState === "ok") {
+				base = translate(MSG.OFFLINE_KEEP_SELLING, [waitingCount]);
+				suffix = "";
+				color = waitingCount > 0 ? "#b35c00" : COLORS.online;
+				offlineState = "keep-selling";
+			}
+		}
 		textEl.textContent = `${base}${suffix}`;
 		el.setAttribute("data-state", state);
+		el.setAttribute("data-offline-state", offlineState);
 		el.setAttribute("data-waiting", String(waitingCount));
-		el.style.background = COLORS[state] || COLORS.online;
+		el.style.background = color;
 		el.style.display = isVisible() ? "block" : "none";
 	}
 

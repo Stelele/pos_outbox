@@ -17,6 +17,9 @@ import { installPosHooks } from "./pos_outbox/pos_hooks.js";
 import { createCartGuard } from "./pos_outbox/cart_guard.js";
 import { createChip } from "./pos_outbox/chip.js";
 import { classifyFailure } from "./pos_outbox/classify.js";
+import { OfflineClock } from "./pos_outbox/offline_clock.js";
+import { loadTillCopy, refreshTillCopy } from "./pos_outbox/till_copy.js";
+import { createOfflineResponder } from "./pos_outbox/offline_responder.js";
 
 const BUILD = "0.0.1";
 const DEVICE_STORAGE_KEY = "pos_outbox.device_uuid";
@@ -24,6 +27,9 @@ const SENDER_TIMEOUT_MS = 4500;
 const HEARTBEAT_TIMEOUT_MS = 10000;
 const REGISTER_TIMEOUT_MS = 10000;
 const HEARTBEAT_INTERVAL_MS = 30000;
+const CLOCK_WATCH_MS = 30000;
+const COPY_REFRESH_MS = 30 * 60 * 1000;
+const PERSIST_TIMEOUT_MS = 3000;
 const REQUIRED_METHODS = [
 	"init_payments",
 	"save_and_checkout",
@@ -122,6 +128,19 @@ async function fetchTillConfig() {
 		}
 	}
 	throw lastError ?? new Error("Could not load POS Outbox configuration");
+}
+
+async function requestPersist() {
+	try {
+		if (!globalThis.navigator?.storage?.persist) return false;
+		const result = await Promise.race([
+			globalThis.navigator.storage.persist(),
+			new Promise((resolve) => setTimeout(() => resolve(false), PERSIST_TIMEOUT_MS)),
+		]);
+		return Boolean(result);
+	} catch {
+		return false;
+	}
 }
 
 async function rpcFetch(method, args, timeoutMs = SENDER_TIMEOUT_MS) {
@@ -256,15 +275,62 @@ function initPosOutbox() {
 	async function buildDependencies(config) {
 		const frappe = globalThis.frappe;
 		const health = new Health();
-		const runtime = { stopSelling: false, stopBlocked: false };
+		const isOfflineMode = () =>
+			String(config?.outbox_mode || "Off") === "Safe + offline selling";
+		const runtime = {
+			stopSelling: false,
+			stopBlocked: false,
+			offlineSlot: false,
+			persisted: false,
+			tillCopyReady: false,
+			tillCopy: null,
+			offlineGraceCart: false,
+		};
 		let active = true;
 
 		const outbox = await openOutbox();
+
+		const clock = new OfflineClock();
+		try {
+			const savedClock = await outbox.getMeta("offline_clock");
+			if (savedClock) clock.restore(savedClock);
+		} catch (error) {
+			console.error("[pos_outbox] could not restore offline clock", error);
+		}
+		const persistClock = async () => {
+			if (!isOfflineMode()) return;
+			try {
+				await outbox.setMeta("offline_clock", clock.serialize());
+			} catch (error) {
+				console.error("[pos_outbox] could not persist offline clock", error);
+			}
+		};
+
+		if (isOfflineMode()) {
+			try {
+				const copy = await loadTillCopy({ outbox, config });
+				runtime.tillCopy = copy || null;
+				runtime.tillCopyReady = Boolean(copy);
+			} catch (error) {
+				console.error("[pos_outbox] could not load the stored till copy", error);
+			}
+		}
+
+		const getProfile = () => {
+			const controller = globalThis.cur_pos;
+			return controller?.pos_profile || controller?.frm?.doc?.pos_profile || null;
+		};
+		const offlineResponder = createOfflineResponder({
+			tillCopy: () => runtime.tillCopy,
+			outbox,
+			getProfile,
+		});
 		const transportUninstall = installTransport({
 			frappe,
 			health,
 			isActive: () => active && isPosRoute(),
 			readAllowList: READ_ALLOW_LIST,
+			offlineResponder,
 			// Patchy links in the field peak above 3 s; 5 s keeps item adds from
 			// thrashing retries while still moving the chip offline inside 20 s.
 			timeouts: { item: 5000, read: 15000, default: 30000 },
@@ -272,7 +338,6 @@ function initPosOutbox() {
 		void transportUninstall;
 		const cartGuard = createCartGuard({ outbox });
 		const resultCache = new Map();
-		let persisted = false;
 		let deviceRegistered = false;
 		let registeredKey = null;
 		let registrationPromise = null;
@@ -284,6 +349,7 @@ function initPosOutbox() {
 		let reloginPrompt = null;
 		let reloginShown = false;
 		let closedNotified = false;
+		let slotNoticeShown = false;
 		let lastWaiting = { count: 0, amount: 0, oldest: null, highest_seq_created: 0 };
 
 		const post = async (method, args) => {
@@ -304,7 +370,102 @@ function initPosOutbox() {
 			health,
 			outbox,
 			isVisible: () => isPosRoute(),
+			offlineSelling: () => offlineSellingAvailable(),
+			getOfflineStatus: () => {
+				try {
+					return clock.sample();
+				} catch {
+					return null;
+				}
+			},
 		});
+
+		function tillCopyRpc(method, args) {
+			return new Promise((resolve, reject) => {
+				let settled = false;
+				const ok = (response) => {
+					if (settled) return;
+					settled = true;
+					resolve(
+						response && typeof response === "object" && "message" in response
+							? response.message
+							: response
+					);
+				};
+				const fail = (error) => {
+					if (settled) return;
+					settled = true;
+					reject(
+						error instanceof Error
+							? error
+							: new Error(String(error?.message || error || "rpc failed"))
+					);
+				};
+				try {
+					const maybe = frappe?.call?.({
+						method,
+						args: args || {},
+						callback: ok,
+						error: fail,
+					});
+					if (maybe && typeof maybe.then === "function") maybe.then(ok, fail);
+				} catch (error) {
+					fail(error);
+				}
+			});
+		}
+
+		async function refreshCopy() {
+			if (!isOfflineMode()) return null;
+			const profile = getProfile();
+			try {
+				const copy = await refreshTillCopy({
+					outbox,
+					rpc: tillCopyRpc,
+					config,
+					profile,
+				});
+				runtime.tillCopy = copy || null;
+				runtime.tillCopyReady = Boolean(copy);
+			} catch (error) {
+				console.error("[pos_outbox] till copy refresh failed", error);
+			}
+			await chip.refresh();
+			return runtime.tillCopy;
+		}
+
+		function offlineSellingAvailable() {
+			if (!isOfflineMode()) return false;
+			if (!runtime.offlineSlot || !runtime.persisted || !runtime.tillCopyReady) return false;
+			try {
+				return clock.sample().state !== "no_anchor";
+			} catch {
+				return false;
+			}
+		}
+
+		let lastClockState = null;
+		async function clockWatchTick() {
+			if (!isOfflineMode() || !active) return null;
+			let sampled = null;
+			try {
+				sampled = clock.sample();
+			} catch (error) {
+				console.error("[pos_outbox] offline clock sample failed", error);
+				return null;
+			}
+			const current = globalThis.cur_pos;
+			const hasItems = (current?.frm?.doc?.items?.length || 0) > 0;
+			if (sampled.state === "reached" && lastClockState !== "reached" && hasItems) {
+				runtime.offlineGraceCart = true;
+			}
+			if (sampled.state !== "reached") runtime.offlineGraceCart = false;
+			if (sampled.state === "tampered") clock.queueTamperEvent();
+			lastClockState = sampled.state;
+			await persistClock();
+			await chip.refresh();
+			return sampled;
+		}
 
 		const state = {
 			get health() {
@@ -315,6 +476,25 @@ function initPosOutbox() {
 			},
 			get outbox_mode() {
 				return config?.outbox_mode || "Off";
+			},
+			get mode() {
+				return config?.outbox_mode || "Off";
+			},
+			get offline_slot() {
+				return Boolean(runtime.offlineSlot);
+			},
+			get offline_status() {
+				try {
+					return clock.sample();
+				} catch {
+					return null;
+				}
+			},
+			get persisted() {
+				return Boolean(runtime.persisted);
+			},
+			get till_copy_ready() {
+				return Boolean(runtime.tillCopyReady);
 			},
 			get stop_selling() {
 				return runtime.stopSelling;
@@ -417,12 +597,14 @@ function initPosOutbox() {
 			if (!profile || !opening) return false;
 			recoverPromise = (async () => {
 				try {
+					runtime.persisted = await requestPersist();
 					const response = await rpcFetch(
 						"pos_outbox.api.device.register_device",
 						{
 							device_uuid: getDeviceUuid(),
 							pos_profile: profile,
 							user_agent: globalThis.navigator?.userAgent || "",
+							persisted: runtime.persisted ? 1 : 0,
 						},
 						REGISTER_TIMEOUT_MS
 					);
@@ -435,6 +617,7 @@ function initPosOutbox() {
 						});
 						deviceRegistered = true;
 						registeredKey = `${profile}|${opening}`;
+						runtime.offlineSlot = Boolean(registration.offline_slot);
 						sender.authRequired = false;
 						try {
 							sender.stop();
@@ -575,6 +758,10 @@ function initPosOutbox() {
 				} catch {
 					storageEstimate = null;
 				}
+				const tamperPending = clock.takeTamperEvent();
+				const clientEvents = tamperPending
+					? [{ type: "clock_tamper", at: new Date().toISOString() }]
+					: [];
 				const response = await rpcFetch(
 					"pos_outbox.api.device.heartbeat",
 					{
@@ -587,8 +774,9 @@ function initPosOutbox() {
 						oldest_waiting: waiting.oldest,
 						build: BUILD,
 						schema_version: 1,
-						persisted: persisted ? 1 : 0,
+						persisted: runtime.persisted ? 1 : 0,
 						storage_estimate: storageEstimate,
+						client_events: clientEvents,
 					},
 					HEARTBEAT_TIMEOUT_MS
 				);
@@ -602,7 +790,27 @@ function initPosOutbox() {
 						}
 					}
 					health.record("heartbeat_ok");
+					if (isOfflineMode()) {
+						try {
+							clock.applyAck({
+								server_time: message.server_time,
+								limit_hours: message.offline_limit_hours,
+								day_end: message.day_end,
+							});
+						} catch (error) {
+							console.error("[pos_outbox] could not apply heartbeat ack", error);
+						}
+						if (tamperPending) clock.markTamperReported();
+						if ("offline_slot" in message) {
+							runtime.offlineSlot = Boolean(message.offline_slot);
+						}
+						await persistClock();
+					}
 					handleHeartbeatMessage(message);
+					if (isOfflineMode()) {
+						if (health.state === "online") refreshCopy();
+						clockWatchTick();
+					}
 				} else {
 					const bodyText =
 						typeof response.body === "string"
@@ -640,6 +848,8 @@ function initPosOutbox() {
 
 		health.onChange((state) => {
 			if (state === "offline" && heartbeatStarted) scheduleHeartbeat(5000);
+			if (state === "online" && isOfflineMode()) refreshCopy();
+			if (isOfflineMode()) clockWatchTick();
 		});
 
 		function startLoops() {
@@ -651,39 +861,42 @@ function initPosOutbox() {
 				heartbeatStarted = true;
 				heartbeatTick();
 			}
+			if (isOfflineMode()) clockWatchTick();
 		}
+
+		const clockWatchTimer = setInterval(() => {
+			clockWatchTick();
+		}, CLOCK_WATCH_MS);
+		if (clockWatchTimer && typeof clockWatchTimer.unref === "function") clockWatchTimer.unref();
+		const copyRefreshTimer = setInterval(() => {
+			if (active && health.state === "online") refreshCopy();
+		}, COPY_REFRESH_MS);
+		if (copyRefreshTimer && typeof copyRefreshTimer.unref === "function") copyRefreshTimer.unref();
 
 		async function ensureRegistered(controller) {
 			const profile = controller?.pos_profile || controller?.frm?.doc?.pos_profile;
 			const opening = controller?.pos_opening;
 			if (!profile || !opening) throw new Error("POS session is not ready yet.");
 			const key = `${profile}|${opening}`;
-			if (deviceRegistered && registeredKey === key) return;
+			if (deviceRegistered && registeredKey === key) {
+				if (isOfflineMode() && health.state === "online" && !runtime.tillCopyReady) {
+					await refreshCopy();
+				}
+				return;
+			}
 			if (registrationPromise && pendingRegistrationKey === key) return registrationPromise;
 
 			pendingRegistrationKey = key;
 			registrationPromise = (async () => {
 				try {
-					try {
-						// Firefox may leave persist() pending on a permission prompt; never
-						// block registration on it.
-						if (globalThis.navigator?.storage?.persist) {
-							globalThis.navigator.storage
-								.persist()
-								.then((value) => {
-									persisted = Boolean(value);
-								})
-								.catch(() => {});
-						}
-					} catch {
-						persisted = false;
-					}
+					runtime.persisted = await requestPersist();
 					const response = await rpcFetch(
 						"pos_outbox.api.device.register_device",
 						{
 							device_uuid: getDeviceUuid(),
 							pos_profile: profile,
 							user_agent: globalThis.navigator?.userAgent || "",
+							persisted: runtime.persisted ? 1 : 0,
 						},
 						REGISTER_TIMEOUT_MS
 					);
@@ -696,6 +909,26 @@ function initPosOutbox() {
 						});
 						deviceRegistered = true;
 						registeredKey = key;
+						runtime.offlineSlot = Boolean(registration.offline_slot);
+						if (isOfflineMode()) {
+							if (!runtime.offlineSlot && !slotNoticeShown) {
+								slotNoticeShown = true;
+								try {
+									frappe?.show_alert?.(
+										{
+											message: translate(
+												"This till has no offline slot — offline selling is off."
+											),
+											indicator: "orange",
+										},
+										20
+									);
+								} catch {
+									// Notice is best effort.
+								}
+							}
+							await refreshCopy();
+						}
 						startLoops();
 						await chip.refresh();
 						return registration;
@@ -751,9 +984,26 @@ function initPosOutbox() {
 			cartGuard,
 			chip,
 			state: runtime,
+			runtime,
 			resultCache,
 			ensureRegistered,
 			ready: Promise.resolve(),
+			isOfflineSale: () => offlineSellingAvailable() && health.state !== "online",
+			offlineClock: clock,
+			tillCopy: () => runtime.tillCopy,
+			printTillReceipt: null,
+			onOfflineSaleCommitted: async (entry) => {
+				try {
+					await outbox.setMeta("last_receipt", {
+						uuid: entry?.uuid || null,
+						at: new Date().toISOString(),
+					});
+				} catch (error) {
+					console.error("[pos_outbox] could not store last receipt marker", error);
+				}
+				await persistClock();
+				await chip.refresh();
+			},
 			get waiting() {
 				return lastWaiting;
 			},
@@ -764,6 +1014,8 @@ function initPosOutbox() {
 				active = false;
 				if (heartbeatTimer) clearTimeout(heartbeatTimer);
 				if (authRetryTimer) clearInterval(authRetryTimer);
+				clearInterval(clockWatchTimer);
+				clearInterval(copyRefreshTimer);
 				sender.stop();
 			},
 		};
