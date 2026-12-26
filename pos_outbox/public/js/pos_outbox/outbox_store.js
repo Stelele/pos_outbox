@@ -156,6 +156,38 @@ export class Outbox {
 		});
 	}
 
+	async getMeta(key) {
+		return runTransaction(this._db, ["meta"], "readonly", undefined, (tx, setResult) => {
+			const request = tx.objectStore("meta").get(key);
+			request.onsuccess = () => {
+				const record = request.result;
+				setResult(record && Object.prototype.hasOwnProperty.call(record, "value") ? record.value : null);
+			};
+		});
+	}
+
+	async setMeta(key, value) {
+		await runTransaction(this._db, ["meta"], "readwrite", undefined, (tx, setResult, fail) => {
+			try {
+				tx.objectStore("meta").put({ key, value });
+				setResult(undefined);
+			} catch (err) {
+				fail(err);
+			}
+		});
+	}
+
+	async deleteMeta(key) {
+		await runTransaction(this._db, ["meta"], "readwrite", undefined, (tx, setResult, fail) => {
+			try {
+				tx.objectStore("meta").delete(key);
+				setResult(undefined);
+			} catch (err) {
+				fail(err);
+			}
+		});
+	}
+
 	async commitSale({
 		payload,
 		user,

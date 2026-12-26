@@ -1,8 +1,12 @@
+import json
 import uuid
+from datetime import datetime, time, timedelta
 
 import frappe
-from frappe.utils import add_to_date, get_datetime, now_datetime
+from frappe.utils import add_to_date, get_datetime, getdate, now_datetime
 
+from pos_outbox import settings as outbox_settings
+from pos_outbox import tasks
 from pos_outbox.api.device import heartbeat, register_device, verify_device
 from pos_outbox.ingest.canonical import payload_hash
 from pos_outbox.tests.fixtures import OutboxFixtureBed
@@ -478,6 +482,243 @@ class TestDevice(OutboxFixtureBed):
 				{"pos_profile": self.profile.name, "offline_slot": 1, "status": "Active"},
 			),
 			0,
+		)
+
+	def test_day_end_for_returns_next_midnight_after_opening_start(self):
+		opening_entry = self.open_pos()
+		frappe.db.set_value(
+			"POS Opening Entry",
+			opening_entry,
+			"period_start_date",
+			"2026-12-20 15:30:00",
+			update_modified=False,
+		)
+
+		day_end = outbox_settings.day_end_for(opening_entry)
+
+		self.assertIsInstance(day_end, datetime)
+		self.assertEqual(day_end, datetime(2026, 12, 21, 0, 0))
+
+	def test_heartbeat_returns_limit_day_end_and_anchor(self):
+		previous_limit = frappe.db.get_value("POS Profile", self.profile.name, "offline_time_limit_hours")
+		self.addCleanup(
+			frappe.db.set_value,
+			"POS Profile",
+			self.profile.name,
+			"offline_time_limit_hours",
+			previous_limit,
+		)
+		frappe.db.set_value("POS Profile", self.profile.name, "offline_time_limit_hours", 2.0)
+
+		registration = self._register(self._new_uuid())
+		opening_entry = self.open_pos()
+		opening_start = frappe.db.get_value("POS Opening Entry", opening_entry, "period_start_date")
+		expected_day_end = datetime.combine(getdate(opening_start) + timedelta(days=1), time.min)
+
+		beat = self._heartbeat(registration, opening_entry, persisted=1)
+
+		self.assertEqual(beat["offline_limit_hours"], 2.0)
+		self.assertEqual(datetime.fromisoformat(beat["day_end"]), expected_day_end)
+		self.assertIsNotNone(beat["server_time"])
+
+		session = frappe.db.get_value(
+			"POS Device Session",
+			{"device": registration["device"], "opening_entry": opening_entry},
+			["time_limit_anchor", "delivered_limit_hours", "day_end"],
+			as_dict=True,
+		)
+		self.assertEqual(get_datetime(session.time_limit_anchor), get_datetime(beat["server_time"]))
+		self.assertEqual(session.delivered_limit_hours, 2.0)
+		self.assertEqual(get_datetime(session.day_end), expected_day_end)
+
+	def test_heartbeat_clock_tamper_raises_warning_once(self):
+		registration = self._register(self._new_uuid())
+		opening_entry = self.open_pos()
+
+		first = self._heartbeat(
+			registration,
+			opening_entry,
+			client_events=[{"type": "clock_tamper", "at": "2026-12-26T10:00:00Z"}],
+		)
+		warnings = frappe.get_all(
+			"POS Sync Warning",
+			filters={"warning_type": "clock_tamper", "device": registration["device"]},
+			fields=["name", "severity", "message", "what_to_do", "dedupe_key", "pos_profile"],
+		)
+		self.assertEqual(len(warnings), 1)
+		warning = warnings[0]
+		self.assertEqual(warning.severity, "money_at_risk")
+		self.assertEqual(
+			warning.message,
+			f"Till {registration['code']} reported its clock was set back; offline selling stopped.",
+		)
+		self.assertTrue(warning.what_to_do)
+		self.assertEqual(warning.dedupe_key, f"clock_tamper:{registration['device']}")
+		self.assertEqual(warning.pos_profile, self.profile.name)
+
+		second = self._heartbeat(
+			registration,
+			opening_entry,
+			secret=first["secret"],
+			client_events=json.dumps([{"type": "clock_tamper"}]),
+		)
+		self.assertEqual(
+			frappe.db.count(
+				"POS Sync Warning",
+				{"warning_type": "clock_tamper", "device": registration["device"]},
+			),
+			1,
+		)
+
+		# Unknown event types, non-dict items and malformed payloads never crash or duplicate.
+		third = self._heartbeat(
+			registration,
+			opening_entry,
+			secret=second["secret"],
+			client_events=[{"type": "unknown_event"}, "not-a-dict", 42],
+		)
+		fourth = self._heartbeat(
+			registration,
+			opening_entry,
+			secret=third["secret"],
+			client_events="not valid json",
+		)
+		fifth = self._heartbeat(
+			registration,
+			opening_entry,
+			secret=fourth["secret"],
+			client_events=json.dumps({"type": "clock_tamper"}),
+		)
+		self.assertEqual(fifth["opening_status"], "Open")
+		self.assertEqual(
+			frappe.db.count(
+				"POS Sync Warning",
+				{"warning_type": "clock_tamper", "device": registration["device"]},
+			),
+			1,
+		)
+
+	def test_detect_offline_time_limits_approaching_and_reached(self):
+		registration = self._register(self._new_uuid(), persisted=1)
+		opening_entry = self.open_pos()
+		self.assertIs(registration["offline_slot"], True)
+
+		self._heartbeat(
+			registration,
+			opening_entry,
+			persisted=1,
+			waiting_count=2,
+			waiting_amount=150.0,
+			highest_seq_created=2,
+		)
+		session_name = frappe.db.get_value(
+			"POS Device Session",
+			{"device": registration["device"], "opening_entry": opening_entry},
+			"name",
+		)
+		self.assertTrue(session_name)
+		self.assertEqual(frappe.db.get_value("POS Till Device", registration["device"], "offline_slot"), 1)
+
+		# No anchor: the detector skips the session.
+		frappe.db.set_value(
+			"POS Device Session",
+			session_name,
+			{"time_limit_anchor": None, "delivered_limit_hours": 4.0},
+			update_modified=False,
+		)
+		tasks.detect_offline_time_limits()
+		self.assertEqual(
+			frappe.db.count(
+				"POS Sync Warning",
+				{"device": registration["device"], "warning_type": "time_limit_approaching"},
+			),
+			0,
+		)
+		self.assertEqual(
+			frappe.db.count(
+				"POS Sync Warning",
+				{"device": registration["device"], "warning_type": "time_limit_reached"},
+			),
+			0,
+		)
+
+		# Approaching: 20 minutes before the 4 h limit.
+		frappe.db.set_value(
+			"POS Device Session",
+			session_name,
+			{"time_limit_anchor": add_to_date(now_datetime(), hours=-3, minutes=-40)},
+			update_modified=False,
+		)
+		tasks.detect_offline_time_limits()
+
+		approaching = frappe.get_all(
+			"POS Sync Warning",
+			filters={
+				"warning_type": "time_limit_approaching",
+				"device": registration["device"],
+			},
+			fields=["name", "severity", "amount", "dedupe_key", "message", "what_to_do", "details"],
+		)
+		self.assertEqual(len(approaching), 1)
+		self.assertEqual(approaching[0].severity, "money_at_risk")
+		self.assertAlmostEqual(approaching[0].amount, 150.0, places=2)
+		self.assertTrue(
+			approaching[0].dedupe_key.startswith(
+				f"time_limit_approaching:{registration['device']}:{opening_entry}:"
+			)
+		)
+		self.assertTrue(approaching[0].message)
+		self.assertTrue(approaching[0].what_to_do)
+
+		# Repeat does not duplicate.
+		tasks.detect_offline_time_limits()
+		self.assertEqual(
+			frappe.db.count(
+				"POS Sync Warning",
+				{"device": registration["device"], "warning_type": "time_limit_approaching"},
+			),
+			1,
+		)
+
+		# Reached: at/after the 4 h limit.
+		frappe.db.set_value(
+			"POS Device Session",
+			session_name,
+			{"time_limit_anchor": add_to_date(now_datetime(), hours=-4, minutes=-1)},
+			update_modified=False,
+		)
+		tasks.detect_offline_time_limits()
+
+		reached = frappe.get_all(
+			"POS Sync Warning",
+			filters={
+				"warning_type": "time_limit_reached",
+				"device": registration["device"],
+			},
+			fields=["name", "severity", "dedupe_key", "message", "what_to_do"],
+		)
+		self.assertEqual(len(reached), 1)
+		self.assertEqual(reached[0].severity, "information")
+		self.assertTrue(
+			reached[0].dedupe_key.startswith(f"time_limit_reached:{registration['device']}:{opening_entry}:")
+		)
+		self.assertTrue(reached[0].message)
+		self.assertTrue(reached[0].what_to_do)
+
+		tasks.detect_offline_time_limits()
+		self.assertEqual(
+			frappe.db.count(
+				"POS Sync Warning",
+				{"device": registration["device"], "warning_type": "time_limit_reached"},
+			),
+			1,
+		)
+		self.assertEqual(
+			frappe.db.count(
+				"POS Sync Warning",
+				{"device": registration["device"], "warning_type": "time_limit_approaching"},
+			),
+			1,
 		)
 
 	def test_payload_hash_is_key_order_independent(self):

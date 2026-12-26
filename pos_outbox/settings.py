@@ -1,5 +1,8 @@
+from datetime import datetime, time, timedelta
+
 import frappe
 from frappe import _
+from frappe.utils import getdate
 
 MODE_OFF = "Off"
 MODE_SAFE = "Safe"
@@ -26,6 +29,16 @@ def offline_time_limit_hours(pos_profile: str | None = None) -> float:
 		return float(settings_limit)
 
 	return DEFAULT_OFFLINE_TIME_LIMIT_HOURS
+
+
+def day_end_for(opening_entry: str) -> datetime:
+	"""Return the end of the opening's start day (next midnight, in site timezone)."""
+	period_start_date = frappe.db.get_value("POS Opening Entry", opening_entry, "period_start_date")
+	if not period_start_date:
+		frappe.throw(_("POS Opening Entry {0} was not found or has no start date.").format(opening_entry))
+
+	start_date = getdate(period_start_date)
+	return datetime.combine(start_date + timedelta(days=1), time.min)
 
 
 def validate_pos_settings(doc, method=None) -> None:

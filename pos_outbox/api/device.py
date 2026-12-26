@@ -1,6 +1,7 @@
 """Till device registration, authentication and heartbeat endpoints."""
 
 import hashlib
+import json
 import secrets
 from datetime import timedelta
 
@@ -8,6 +9,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, get_datetime, now, now_datetime
 
+from pos_outbox import settings as outbox_settings
 from pos_outbox import warnings
 
 SLOT_RECENT_SECONDS = 90
@@ -250,6 +252,21 @@ def verify_device(device: str, secret: str):
 	return doc
 
 
+def _parse_client_events(raw) -> list[dict]:
+	"""Parse heartbeat client events from a JSON string or a list; ignore garbage."""
+	if raw is None:
+		return []
+	events = raw
+	if isinstance(raw, str):
+		try:
+			events = json.loads(raw)
+		except TypeError, ValueError:
+			return []
+	if not isinstance(events, list):
+		return []
+	return [event for event in events if isinstance(event, dict)]
+
+
 @frappe.whitelist()
 def heartbeat(
 	device: str,
@@ -263,6 +280,7 @@ def heartbeat(
 	schema_version: int,
 	persisted: int,
 	storage_estimate: dict | None = None,
+	client_events: list | str | None = None,
 ) -> dict:
 	"""Record device state for an opening and rotate the device secret."""
 	device_doc = verify_device(device, secret)
@@ -272,6 +290,9 @@ def heartbeat(
 	fresh_device = _lock_device_row(device) or device_doc
 
 	server_time = now()
+	offline_limit_hours = float(outbox_settings.offline_time_limit_hours(device_doc.pos_profile))
+	day_end_dt = outbox_settings.day_end_for(opening_entry)
+	day_end = day_end_dt.isoformat()
 	waiting_count = cint(waiting_count)
 	waiting_amount = flt(waiting_amount)
 	highest_seq_created = cint(highest_seq_created)
@@ -360,6 +381,9 @@ def heartbeat(
 			"highest_seq_created": max(existing_created, highest_seq_created),
 			"highest_seq_accepted": highest_seq_accepted,
 			"oldest_waiting": oldest_waiting,
+			"time_limit_anchor": server_time,
+			"delivered_limit_hours": offline_limit_hours,
+			"day_end": day_end_dt,
 		}
 		if acked_stop_at:
 			session_values["acked_stop_at"] = acked_stop_at
@@ -380,12 +404,31 @@ def heartbeat(
 			"highest_seq_created": highest_seq_created,
 			"highest_seq_accepted": highest_seq_accepted,
 			"oldest_waiting": oldest_waiting,
+			"time_limit_anchor": server_time,
+			"delivered_limit_hours": offline_limit_hours,
+			"day_end": day_end_dt,
 		}
 		if acked_stop_at:
 			session_values["acked_stop_at"] = acked_stop_at
 		frappe.get_doc(session_values).insert(ignore_permissions=True)
 
 	opening_status = frappe.db.get_value("POS Opening Entry", opening_entry, "status") or ""
+
+	for event in _parse_client_events(client_events):
+		if event.get("type") != "clock_tamper":
+			continue
+		warnings.raise_warning(
+			"clock_tamper",
+			message=f"Till {device_doc.code} reported its clock was set back; offline selling stopped.",
+			what_to_do=(
+				"Check the till's date and time settings; offline selling resumes after "
+				"the next successful heartbeat."
+			),
+			device=device,
+			pos_profile=device_doc.pos_profile,
+			details={"at": str(event.get("at"))} if event.get("at") is not None else None,
+			dedupe_key=f"clock_tamper:{device}",
+		)
 
 	held_rows = _pending_held_outcomes(device)
 	held_outcomes = [
@@ -405,6 +448,8 @@ def heartbeat(
 		"opening_status": opening_status,
 		"held_outcomes": held_outcomes,
 		"offline_slot": offline_slot,
+		"offline_limit_hours": offline_limit_hours,
+		"day_end": day_end,
 	}
 
 

@@ -11,6 +11,7 @@ from pos_outbox import gate, warnings
 SEQ_GAP_GRACE_MINUTES = 30
 LONG_UNSYNCED_HOURS = 2
 BLOCKED_CLOSING_HOURS = 2
+TIME_LIMIT_APPROACH_SECONDS = 30 * 60
 DIGEST_AUTO_CLOSE_DAYS = 14
 AUTO_CLOSE_NOTE = "auto-closed after 14 days"
 
@@ -146,6 +147,90 @@ def detect_long_unsynced() -> None:
 			},
 			dedupe_key=f"unsynced:{session.device}:{session.opening_entry}",
 		)
+
+
+def detect_offline_time_limits() -> None:
+	"""Raise approaching/reached warnings for slotted offline sessions past their limit."""
+	now = now_datetime()
+	sessions = frappe.db.sql(
+		"""select s.name, s.device, s.opening_entry, s.time_limit_anchor,
+		          s.delivered_limit_hours, s.waiting_count, s.waiting_amount,
+		          o.pos_profile
+		   from `tabPOS Device Session` s
+		   inner join `tabPOS Opening Entry` o on o.name = s.opening_entry
+		   inner join `tabPOS Till Device` d on d.name = s.device
+		   where o.status = 'Open' and d.offline_slot = 1""",
+		as_dict=True,
+	)
+	for session in sessions:
+		if not session.time_limit_anchor:
+			continue
+		anchor = get_datetime(session.time_limit_anchor)
+		limit_hours = flt(session.delivered_limit_hours)
+		if not anchor or limit_hours <= 0:
+			continue
+
+		age_seconds = (now - anchor).total_seconds()
+		limit_seconds = limit_hours * 3600
+		if age_seconds >= limit_seconds:
+			kind = "time_limit_reached"
+		elif age_seconds > limit_seconds - TIME_LIMIT_APPROACH_SECONDS:
+			kind = "time_limit_approaching"
+		else:
+			continue
+
+		device = _device_info(session.device)
+		code = device.get("code") or session.device
+		waiting_count = cint(session.waiting_count)
+		waiting_amount = flt(session.waiting_amount)
+		pos_profile = session.pos_profile or device.get("pos_profile")
+		anchor_key = str(anchor)
+		details = {
+			"opening_entry": session.opening_entry,
+			"device": session.device,
+			"code": code,
+			"anchor": anchor_key,
+			"age_seconds": age_seconds,
+			"limit_hours": limit_hours,
+			"waiting_count": waiting_count,
+			"waiting_amount": waiting_amount,
+		}
+		dedupe_base = f"{session.device}:{session.opening_entry}:{anchor_key}"
+
+		if kind == "time_limit_approaching":
+			minutes_left = max(0, int((limit_seconds - age_seconds) // 60))
+			warnings.raise_warning(
+				"time_limit_approaching",
+				message=(
+					f"Till {code} is approaching its {limit_hours:g} h offline time limit "
+					f"({minutes_left} min left; {waiting_count} sale(s) waiting, {waiting_amount})."
+				),
+				what_to_do=(
+					"Connect the till to the internet so it can sync and re-anchor before "
+					"offline selling stops."
+				),
+				pos_profile=pos_profile,
+				device=session.device,
+				amount=waiting_amount,
+				details=details,
+				dedupe_key=f"time_limit_approaching:{dedupe_base}",
+			)
+		else:
+			warnings.raise_warning(
+				"time_limit_reached",
+				message=(
+					f"Till {code} has reached its {limit_hours:g} h offline time limit; "
+					"offline selling has stopped."
+				),
+				what_to_do=(
+					"Connect the till to the internet to sync waiting sales and resume offline selling."
+				),
+				pos_profile=pos_profile,
+				device=session.device,
+				amount=waiting_amount,
+				details=details,
+				dedupe_key=f"time_limit_reached:{dedupe_base}",
+			)
 
 
 def send_digest() -> None:

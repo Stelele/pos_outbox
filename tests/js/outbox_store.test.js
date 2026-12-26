@@ -330,6 +330,58 @@ describe("Outbox store", () => {
 		expect(await other.loadCart()).toEqual(cart);
 	});
 
+	it("setMeta/getMeta/deleteMeta round-trip without disturbing device or next_seq", async () => {
+		const { outbox, name } = await freshOutbox();
+		expect(await outbox.getMeta("offline_clock")).toBeNull();
+		expect(await outbox.getMeta("device")).toBeNull();
+
+		const clockState = {
+			anchor_server_iso: "2026-12-26T10:00:00.000Z",
+			anchor_wall_ms: 1_000_000,
+			anchor_monotonic_ms: 5_000,
+			highest_seen_wall_ms: 1_000_000,
+			limit_hours: 4,
+			day_end_iso: "2026-12-26T22:00:00.000Z",
+			tampered: false,
+			tamper_reported: false,
+		};
+		await outbox.setMeta("offline_clock", clockState);
+		expect(await outbox.getMeta("offline_clock")).toEqual(clockState);
+
+		const other = await openOutbox(name);
+		openHandles.push(other);
+		expect(await other.getMeta("offline_clock")).toEqual(clockState);
+
+		await outbox.setMeta("till_copy_stamp", "stamp-1");
+		await outbox.setMeta("zero", 0);
+		await outbox.setMeta("flag", false);
+		expect(await outbox.getMeta("till_copy_stamp")).toBe("stamp-1");
+		expect(await outbox.getMeta("zero")).toBe(0);
+		expect(await outbox.getMeta("flag")).toBe(false);
+
+		// Device and next_seq records are untouched by meta helpers.
+		expect(await outbox.getDevice()).toEqual({
+			uuid: "dev-1",
+			code: "T1",
+			secret: "secret-1",
+		});
+		const first = await outbox.commitSale(sale());
+		expect(first.seq).toBe(1);
+
+		await outbox.deleteMeta("offline_clock");
+		expect(await outbox.getMeta("offline_clock")).toBeNull();
+		expect(await outbox.getMeta("till_copy_stamp")).toBe("stamp-1");
+		await outbox.deleteMeta("never-existed");
+
+		expect(await outbox.getDevice()).toEqual({
+			uuid: "dev-1",
+			code: "T1",
+			secret: "secret-1",
+		});
+		const second = await outbox.commitSale(sale({ sale_time: "2026-12-19 10:01:00" }));
+		expect(second.seq).toBe(2);
+	});
+
 	it("exportAll returns a JSON Blob of all entries", async () => {
 		const { outbox } = await freshOutbox();
 		const first = await outbox.commitSale(sale());
