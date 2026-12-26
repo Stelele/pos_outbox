@@ -140,8 +140,8 @@ export class OfflineClock {
 		this._anchorMonotonicMs = monotonic;
 		this._highestSeenWallMs = wallMs;
 		this._limitHours = limit;
-		this._dayEndIso =
-			day_end === undefined || day_end === null || day_end === "" ? null : String(day_end);
+		const dayEndMs = parseTimestamp(day_end);
+		this._dayEndIso = dayEndMs === null ? null : new Date(dayEndMs).toISOString();
 		this._tampered = false;
 		this._tamperReported = false;
 	}

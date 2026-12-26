@@ -531,6 +531,58 @@ class TestDevice(OutboxFixtureBed):
 		self.assertEqual(session.delivered_limit_hours, 2.0)
 		self.assertEqual(get_datetime(session.day_end), expected_day_end)
 
+	def test_heartbeat_tolerates_opening_without_start_date(self):
+		registration = self._register(self._new_uuid())
+		opening_entry = self.open_pos()
+		expected_limit = outbox_settings.offline_time_limit_hours(self.profile.name)
+		frappe.db.set_value(
+			"POS Opening Entry",
+			opening_entry,
+			"period_start_date",
+			None,
+			update_modified=False,
+		)
+
+		beat = self._heartbeat(registration, opening_entry, persisted=1)
+
+		self.assertIsNone(beat["day_end"])
+		self.assertEqual(beat["offline_limit_hours"], expected_limit)
+		self.assertNotEqual(beat["secret"], registration["secret"])
+		self.assertIsNotNone(beat["server_time"])
+		self.assertEqual(beat["opening_status"], "Open")
+
+		session = frappe.db.get_value(
+			"POS Device Session",
+			{"device": registration["device"], "opening_entry": opening_entry},
+			["time_limit_anchor", "delivered_limit_hours", "day_end"],
+			as_dict=True,
+		)
+		self.assertEqual(get_datetime(session.time_limit_anchor), get_datetime(beat["server_time"]))
+		self.assertEqual(session.delivered_limit_hours, expected_limit)
+		self.assertIsNone(session.day_end)
+
+		device_row = frappe.db.get_value(
+			"POS Till Device",
+			registration["device"],
+			["last_seen", "build"],
+			as_dict=True,
+		)
+		self.assertEqual(get_datetime(device_row.last_seen), get_datetime(beat["server_time"]))
+		self.assertEqual(device_row.build, "test-build")
+
+		# A valid start date restores day_end on the next heartbeat.
+		frappe.db.set_value(
+			"POS Opening Entry",
+			opening_entry,
+			"period_start_date",
+			now_datetime(),
+			update_modified=False,
+		)
+		valid = self._heartbeat(registration, opening_entry, secret=beat["secret"], persisted=1)
+		self.assertIsNotNone(valid["day_end"])
+		self.assertEqual(datetime.fromisoformat(valid["day_end"]).hour, 0)
+		self.assertEqual(datetime.fromisoformat(valid["day_end"]).minute, 0)
+
 	def test_heartbeat_clock_tamper_raises_warning_once(self):
 		registration = self._register(self._new_uuid())
 		opening_entry = self.open_pos()

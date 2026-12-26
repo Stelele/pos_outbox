@@ -375,6 +375,89 @@ describe("OfflineClock", () => {
 		);
 	});
 
+	it("canonicalizes a naive day_end at ack so a timezone change does not shift the deadline", () => {
+		const originalTz = process.env.TZ;
+		try {
+			process.env.TZ = "Africa/Harare";
+			const clock = new OfflineClock();
+			const localStart = new Date(2026, 11, 26, 10, 0, 0, 0);
+			const localDayEnd = new Date(2026, 11, 27, 0, 0, 0, 0);
+			clock.applyAck({
+				server_time: "2026-12-26 10:00:00",
+				limit_hours: 100,
+				day_end: "2026-12-27T00:00:00",
+				nowMs: localStart.getTime(),
+				monotonicMs: 1000,
+			});
+			expect(clock.serialize().day_end_iso).toBe(localDayEnd.toISOString());
+
+			// Moving the device timezone west must not extend naive midnight by hours.
+			process.env.TZ = "America/New_York";
+			const beforeBoundary = clock.sample({
+				nowMs: localDayEnd.getTime() - 1,
+				monotonicMs: 1000 + (localDayEnd.getTime() - localStart.getTime()) - 1,
+			});
+			expect(beforeBoundary.state).toBe("ok");
+			const atBoundary = clock.sample({
+				nowMs: localDayEnd.getTime(),
+				monotonicMs: 1000 + (localDayEnd.getTime() - localStart.getTime()),
+			});
+			expect(atBoundary.state).toBe("day_end");
+
+			// Restoring on a machine with a different timezone keeps the absolute deadline.
+			const restored = new OfflineClock();
+			restored.restore(clock.serialize());
+			expect(restored.sample({ nowMs: localDayEnd.getTime(), monotonicMs: 2000 }).state).toBe(
+				"day_end"
+			);
+			expect(restored.sample({ nowMs: localDayEnd.getTime() - 1, monotonicMs: 3000 }).state).toBe(
+				"ok"
+			);
+		} finally {
+			if (originalTz === undefined) delete process.env.TZ;
+			else process.env.TZ = originalTz;
+		}
+	});
+
+	it("accepts a null or missing day_end without reporting day_end reached", () => {
+		const clock = new OfflineClock();
+		clock.applyAck({
+			server_time: "2026-12-26T10:00:00.000Z",
+			limit_hours: 1,
+			day_end: null,
+			nowMs: 1_000_000,
+			monotonicMs: 5_000,
+		});
+		expect(clock.serialize().day_end_iso).toBeNull();
+		expect(
+			clock.sample({
+				nowMs: 1_000_000 + 30 * MINUTE_MS,
+				monotonicMs: 5_000 + 30 * MINUTE_MS,
+			}).state
+		).toBe("ok");
+		expect(
+			clock.sample({
+				nowMs: 1_000_000 + HOUR_MS,
+				monotonicMs: 5_000 + HOUR_MS,
+			}).state
+		).toBe("reached");
+
+		const omitted = new OfflineClock();
+		omitted.applyAck({
+			server_time: "2026-12-26T10:00:00.000Z",
+			limit_hours: 2,
+			nowMs: 1_000_000,
+			monotonicMs: 5_000,
+		});
+		expect(omitted.serialize().day_end_iso).toBeNull();
+		expect(
+			omitted.sample({
+				nowMs: 1_000_000 + 30 * MINUTE_MS,
+				monotonicMs: 5_000 + 30 * MINUTE_MS,
+			}).state
+		).toBe("ok");
+	});
+
 	it("parses Frappe datetime strings as local time and stores canonical ISO", () => {
 		const clock = new OfflineClock();
 		const localStart = new Date(2026, 11, 26, 10, 0, 0, 250);

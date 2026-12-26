@@ -291,8 +291,14 @@ def heartbeat(
 
 	server_time = now()
 	offline_limit_hours = float(outbox_settings.offline_time_limit_hours(device_doc.pos_profile))
-	day_end_dt = outbox_settings.day_end_for(opening_entry)
-	day_end = day_end_dt.isoformat()
+	# Tolerate a missing opening or blank start date: the heartbeat must still
+	# record the device, rotate the secret and re-anchor the time limit.
+	if frappe.db.get_value("POS Opening Entry", opening_entry, "period_start_date"):
+		day_end_dt = outbox_settings.day_end_for(opening_entry)
+		day_end = day_end_dt.isoformat()
+	else:
+		day_end_dt = None
+		day_end = None
 	waiting_count = cint(waiting_count)
 	waiting_amount = flt(waiting_amount)
 	highest_seq_created = cint(highest_seq_created)
