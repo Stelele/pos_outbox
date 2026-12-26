@@ -29,5 +29,8 @@ Everything we read, measured, decided and rejected on the way to this app. Start
 - `sync-engine-lessons-report.md` — how Linear, CouchDB/Couchbase, Replicache, PowerSync, Firestore, Square/Toast/Stripe and others built sync, papers and failure case studies, mapped to this design (cited S§).
 - `notes/` — the researchers' raw notes behind that report.
 
+## ops/
+- `ops/firefox-lockdown.md` (`docs/ops/firefox-lockdown.md`) — Firefox lockdown rollout guide (policy install paths, non-admin OS account, optional kiosk launch, verification, `navigator.storage.persist()` check). Policy file: `ops/firefox-lockdown/policies.json`.
+
 ## netlab/
 - `FINDINGS.md` — measured POS behaviour on simulated bad internet (fault proxy + puppeteer), rounds 1–2, cited F#/P#/R#/RT#. Snapshot; the live copy and the harness are in the bench's `pos-netlab/` folder.

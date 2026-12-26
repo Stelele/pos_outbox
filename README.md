@@ -54,7 +54,9 @@ switch and works even when a till's local browser state is suspect.
 The shops run the POS in Firefox on laptops. Production tills are locked down with enterprise
 policies in `policies.json` (private browsing and developer tools disabled, site data not cleared
 on shutdown, extension installs blocked, optional kiosk mode). See **§9 "Till lockdown
-(Firefox)"** in the design: `docs/design/2026-12-18-pos-outbox-design.md`.
+(Firefox)"** in the design: `docs/design/2026-12-18-pos-outbox-design.md`, and the rollout guide
+[`docs/ops/firefox-lockdown.md`](docs/ops/firefox-lockdown.md) with the policy pack in
+`ops/firefox-lockdown/`.
 
 ## Running the tests
 

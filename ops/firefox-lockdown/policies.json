@@ -1,0 +1,28 @@
+{
+  "policies": {
+    "DisablePrivateBrowsing": true,
+    "DisableDeveloperTools": true,
+    "SanitizeOnShutdown": {
+      "Locked": true,
+      "Cache": false,
+      "Cookies": false,
+      "Downloads": false,
+      "FormData": false,
+      "History": false,
+      "Sessions": false,
+      "SiteData": false,
+      "OfflineApps": false
+    },
+    "BlockAboutConfig": true,
+    "BlockAboutProfiles": true,
+    "BlockAboutAddons": true,
+    "DisableProfileRefresh": true,
+    "DisableForgetButton": true,
+    "DisableSafeMode": true,
+    "ExtensionSettings": {
+      "*": {
+        "installation_mode": "blocked"
+      }
+    }
+  }
+}
