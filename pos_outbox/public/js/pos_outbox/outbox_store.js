@@ -504,6 +504,114 @@ export class Outbox {
 		return record ? record.doc : null;
 	}
 
+	async importAll(input) {
+		let doc = input;
+		if (doc && typeof doc !== "string" && typeof doc.text === "function") {
+			try {
+				doc = await doc.text();
+			} catch {
+				throw new Error("invalid_export_file");
+			}
+		}
+		if (typeof doc === "string") {
+			try {
+				doc = JSON.parse(doc);
+			} catch {
+				throw new Error("invalid_export_file");
+			}
+		}
+		if (
+			!doc ||
+			typeof doc !== "object" ||
+			Array.isArray(doc) ||
+			doc.schema_version !== 1 ||
+			!Array.isArray(doc.entries)
+		) {
+			throw new Error("invalid_export_file");
+		}
+		const imported = doc.entries;
+		for (const entry of imported) {
+			if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+				throw new Error("invalid_export_file");
+			}
+			if (typeof entry.uuid !== "string" || !entry.uuid) {
+				throw new Error("invalid_export_file");
+			}
+			if (typeof entry.payload_hash !== "string" || !entry.payload_hash) {
+				throw new Error("invalid_export_file");
+			}
+			if (typeof entry.kind !== "string" || !entry.kind) {
+				throw new Error("invalid_export_file");
+			}
+			if (!entry.payload || typeof entry.payload !== "object") {
+				throw new Error("invalid_export_file");
+			}
+		}
+		return await runTransaction(
+			this._db,
+			["meta", "entries"],
+			"readwrite",
+			{ durability: "strict" },
+			(tx, setResult, fail) => {
+				const entriesStore = tx.objectStore("entries");
+				const metaStore = tx.objectStore("meta");
+				const allReq = entriesStore.getAll();
+				const seqReq = metaStore.get("next_seq");
+				let existing = null;
+				let seqRecord = null;
+				let ready = 0;
+				const proceed = () => {
+					ready += 1;
+					if (ready < 2) return;
+					try {
+						const existingByUuid = new Map();
+						for (const row of existing || []) {
+							if (row && row.uuid) existingByUuid.set(row.uuid, row);
+						}
+						let added = 0;
+						let skipped = 0;
+						const conflicts = [];
+						let maxSeq = null;
+						for (const entry of imported) {
+							const seq = Number(entry.seq);
+							if (Number.isFinite(seq)) {
+								const whole = Math.trunc(seq);
+								if (maxSeq === null || whole > maxSeq) maxSeq = whole;
+							}
+							const current = existingByUuid.get(entry.uuid);
+							if (current) {
+								if (current.payload_hash === entry.payload_hash) {
+									skipped += 1;
+								} else {
+									conflicts.push(entry.uuid);
+								}
+								continue;
+							}
+							entriesStore.put(entry);
+							existingByUuid.set(entry.uuid, entry);
+							added += 1;
+						}
+						if (maxSeq !== null) {
+							const nextSeq = Math.max(nextSeqOf(seqRecord), maxSeq + 1);
+							metaStore.put({ key: "next_seq", value: nextSeq });
+						}
+						setResult({ added, skipped, conflicts });
+					} catch (err) {
+						fail(err);
+					}
+				};
+				allReq.onsuccess = () => {
+					existing = allReq.result || [];
+					proceed();
+				};
+				seqReq.onsuccess = () => {
+					seqRecord = seqReq.result;
+					proceed();
+				};
+			}
+		);
+	}
+
 	async exportAll() {
 		const entries = await this._allEntries();
 		entries.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));

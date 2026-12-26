@@ -25,6 +25,7 @@ import {
 	printTillReceipt,
 	renderTillReceipt,
 } from "./pos_outbox/till_receipt.js";
+import { installTransferButtons } from "./pos_outbox/transfer.js";
 
 const BUILD = "0.0.1";
 const DEVICE_STORAGE_KEY = "pos_outbox.device_uuid";
@@ -387,6 +388,11 @@ function initPosOutbox() {
 		const reprintButton = installReprintButton({
 			outbox,
 			getCopy: () => runtime.tillCopy,
+		});
+		const transferButtons = installTransferButtons({
+			outbox,
+			doc: globalThis.document,
+			win: globalThis.window,
 		});
 
 		function tillCopyRpc(method, args) {
@@ -1000,6 +1006,8 @@ function initPosOutbox() {
 			isOfflineSale: () => offlineSellingAvailable() && health.state !== "online",
 			offlineClock: clock,
 			tillCopy: () => runtime.tillCopy,
+			transferButtons,
+			installTransferButtons,
 			printTillReceipt: (entry, copy) => printTillReceipt(renderTillReceipt(entry, copy)),
 			onOfflineSaleCommitted: async (entry) => {
 				try {
@@ -1027,6 +1035,7 @@ function initPosOutbox() {
 				clearInterval(clockWatchTimer);
 				clearInterval(copyRefreshTimer);
 				reprintButton?.destroy?.();
+				transferButtons?.destroy?.();
 				sender.stop();
 			},
 		};
@@ -1068,7 +1077,12 @@ function initPosOutbox() {
 		const stateView =
 			dependencies.stateView || (dependencies.getState ? dependencies.getState() : {});
 		console.info("[pos_outbox] hooks installed", BUILD);
-		globalThis.__pos_outbox = { build: BUILD, state: stateView };
+		globalThis.__pos_outbox = {
+			build: BUILD,
+			state: stateView,
+			transferButtons: dependencies.transferButtons || null,
+			installTransferButtons,
+		};
 		const current = globalThis.cur_pos;
 		if (current) {
 			result.attachPayment?.(current);
