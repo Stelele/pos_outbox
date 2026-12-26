@@ -8,4 +8,6 @@ export const MSG = Object.freeze({
 	CLOSE_WAITING:
 		"{0} sales still sending. Leave this laptop ON and connected; they send by themselves.",
 	CLOSING_REQUESTED: "Till closing — finish this sale, then stop.",
+	NEW_CUSTOMER_OFFLINE: "New customers need internet — use an existing customer or wait.",
+	SERIAL_BATCH_OFFLINE: "Serial and batch items need internet — take another item or wait.",
 });
