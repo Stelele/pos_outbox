@@ -240,6 +240,40 @@ class TestActions(IngestFixtureBed):
 		finally:
 			frappe.session.user = previous_user
 
+	def test_free_device_slot_requires_manager(self):
+		from frappe.core.doctype.user_permission.test_user_permission import create_user
+
+		frappe.db.set_value(
+			"POS Till Device",
+			self.device_name,
+			{"offline_slot": 1, "slot_granted_at": now_datetime()},
+		)
+		frappe.db.commit()
+		non_manager = create_user(
+			f"pos_outbox_nomgr{random.randint(100000, 999999)}@example.com", "Accounts User"
+		).name
+		self.addCleanup(frappe.delete_doc, "User", non_manager, ignore_permissions=True, force=True)
+		previous_user = frappe.session.user
+		frappe.session.user = non_manager
+		try:
+			with self.assertRaises(frappe.PermissionError):
+				actions.free_device_slot(self.device_name)
+			self.assertEqual(frappe.db.get_value("POS Till Device", self.device_name, "offline_slot"), 1)
+		finally:
+			frappe.session.user = previous_user
+
+		result = actions.free_device_slot(self.device_name, "Old till replaced")
+
+		self.assertEqual(result, {"device": self.device_name, "offline_slot": False})
+		row = frappe.db.get_value(
+			"POS Till Device",
+			self.device_name,
+			["offline_slot", "slot_granted_at"],
+			as_dict=True,
+		)
+		self.assertEqual(row.offline_slot, 0)
+		self.assertIsNone(row.slot_granted_at)
+
 	def test_till_sync_status_shape(self):
 		oldest = "2026-12-19 10:00:00"
 		gate.request_close(self.opening)

@@ -2,12 +2,15 @@
 
 import hashlib
 import secrets
+from datetime import timedelta
 
 import frappe
 from frappe import _
 from frappe.utils import cint, flt, get_datetime, now, now_datetime
 
 from pos_outbox import warnings
+
+SLOT_RECENT_SECONDS = 90
 
 
 def _hash_secret(secret: str) -> str:
@@ -27,6 +30,107 @@ def _next_code(company: str) -> str:
 	return f"T{highest + 1}"
 
 
+def _slot_count(pos_profile: str) -> int:
+	return cint(frappe.db.get_value("POS Profile", pos_profile, "offline_device_slots")) or 1
+
+
+def _latest_profile_session(device: str, pos_profile: str):
+	"""Latest POS Device Session of a device that belongs to this profile's opening."""
+	rows = frappe.db.sql(
+		"""select s.waiting_count, s.highest_seq_created, s.highest_seq_accepted
+		   from `tabPOS Device Session` s
+		   inner join `tabPOS Opening Entry` o on o.name = s.opening_entry
+		   where s.device=%s and o.pos_profile=%s
+		   order by s.last_seen desc, s.creation desc
+		   limit 1""",
+		(device, pos_profile),
+		as_dict=True,
+	)
+	return rows[0] if rows else None
+
+
+def _grant_slot(device: str, *, already_holding: bool = False) -> None:
+	values = {"offline_slot": 1}
+	if not already_holding:
+		values["slot_granted_at"] = now_datetime()
+	frappe.db.set_value("POS Till Device", device, values, update_modified=False)
+
+
+def _release_slot(device: str) -> None:
+	frappe.db.set_value(
+		"POS Till Device",
+		device,
+		{"offline_slot": 0, "slot_granted_at": None},
+		update_modified=False,
+	)
+
+
+def _assign_slot(device_doc, persisted: bool) -> bool:
+	"""Assign (or keep) this device's offline slot; return whether it holds one.
+
+	A device that is not locally persisted never holds a slot. Free slots are
+	granted in order; when full, the slot of a recent active holder whose latest
+	session for this profile is fully synced is taken over safely. Otherwise the
+	device gets no slot and a `device_extra` warning is raised.
+	"""
+	pos_profile = device_doc.pos_profile
+	already_holding = bool(cint(device_doc.offline_slot))
+	if not persisted:
+		if already_holding:
+			_release_slot(device_doc.name)
+		return False
+	if already_holding:
+		return True
+
+	slots = _slot_count(pos_profile)
+	holders = frappe.get_all(
+		"POS Till Device",
+		filters={
+			"pos_profile": pos_profile,
+			"status": "Active",
+			"offline_slot": 1,
+			"name": ["!=", device_doc.name],
+		},
+		fields=["name", "code", "last_seen"],
+		order_by="last_seen desc",
+	)
+
+	if len(holders) < slots:
+		_grant_slot(device_doc.name)
+		return True
+
+	cutoff = now_datetime() - timedelta(seconds=SLOT_RECENT_SECONDS)
+	for holder in holders:
+		if not holder.last_seen or get_datetime(holder.last_seen) < cutoff:
+			continue
+		session = _latest_profile_session(holder.name, pos_profile)
+		if not session:
+			continue
+		if cint(session.waiting_count) != 0:
+			continue
+		if cint(session.highest_seq_created) != cint(session.highest_seq_accepted):
+			continue
+		_release_slot(holder.name)
+		_grant_slot(device_doc.name)
+		return True
+
+	_release_slot(device_doc.name)
+	holder_codes = ", ".join(row.code for row in holders if row.code) or "none"
+	slot_word = "slot" if slots == 1 else "slots"
+	warnings.raise_warning(
+		"device_extra",
+		message=(
+			f"POS Profile {pos_profile} has {slots} offline device {slot_word}, "
+			f"all held by {holder_codes}; device {device_doc.code} has no offline slot."
+		),
+		what_to_do="An owner can free a slot from the dashboard if this till replaces an old one.",
+		device=device_doc.name,
+		pos_profile=pos_profile,
+		dedupe_key=f"device_extra:{device_doc.name}:{pos_profile}",
+	)
+	return False
+
+
 def _require_staff_user() -> None:
 	user = frappe.session.user
 	if not user or user == "Guest":
@@ -39,12 +143,12 @@ def _require_staff_user() -> None:
 
 
 @frappe.whitelist()
-def register_device(device_uuid: str, pos_profile: str, user_agent: str) -> dict:
+def register_device(device_uuid: str, pos_profile: str, user_agent: str, persisted: int = 0) -> dict:
 	"""Register a till device (idempotent per client device UUID).
 
 	The code is allocated per company as max existing numeric suffix + 1;
 	retired devices keep their code so codes are never reused. Every call rotates
-	the device secret.
+	the device secret and re-evaluates the profile's offline device slot.
 	"""
 	_require_staff_user()
 	pos_profile = (pos_profile or "").strip()
@@ -78,11 +182,13 @@ def register_device(device_uuid: str, pos_profile: str, user_agent: str) -> dict
 		)
 		doc.insert(ignore_permissions=True)
 
+	offline_slot = _assign_slot(doc, bool(cint(persisted)))
 	return {
 		"device": doc.name,
 		"code": doc.code,
 		"secret": secret,
 		"highest_seq_accepted": cint(doc.highest_seq_accepted),
+		"offline_slot": offline_slot,
 	}
 
 
@@ -170,6 +276,8 @@ def heartbeat(
 	previous_secret_hash = device_doc.secret_hash
 	secret_hash = _hash_secret(new_secret)
 	highest_seq_accepted = cint(device_doc.highest_seq_accepted)
+	offline_slot = bool(cint(device_doc.offline_slot))
+	persisted_changed = persisted != cint(device_doc.persisted)
 
 	frappe.db.set_value(
 		"POS Till Device",
@@ -184,6 +292,9 @@ def heartbeat(
 		},
 		update_modified=False,
 	)
+
+	if persisted_changed or (persisted == 1 and not offline_slot):
+		offline_slot = _assign_slot(device_doc, bool(persisted))
 
 	closing_requested_at = frappe.db.get_value(
 		"POS Opening Entry", opening_entry, "outbox_closing_requested_at"
@@ -253,6 +364,7 @@ def heartbeat(
 		"stop_selling": stop_selling,
 		"opening_status": opening_status,
 		"held_outcomes": held_outcomes,
+		"offline_slot": offline_slot,
 	}
 
 

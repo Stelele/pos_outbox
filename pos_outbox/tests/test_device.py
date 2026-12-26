@@ -1,7 +1,7 @@
 import uuid
 
 import frappe
-from frappe.utils import get_datetime
+from frappe.utils import add_to_date, get_datetime, now_datetime
 
 from pos_outbox.api.device import heartbeat, register_device, verify_device
 from pos_outbox.ingest.canonical import payload_hash
@@ -12,8 +12,18 @@ PAYLOAD_HASH_FIXTURE = "67329794277157d4420ba86e139830ec4e88708e9bb6b06819176719
 
 
 class TestDevice(OutboxFixtureBed):
-	def _register(self, device_uuid, user_agent="pos_outbox-test"):
-		return register_device(device_uuid, self.profile.name, user_agent)
+	def _register(self, device_uuid, user_agent="pos_outbox-test", persisted=0):
+		self.addCleanup(self._delete_device, device_uuid)
+		return register_device(device_uuid, self.profile.name, user_agent, persisted)
+
+	def _delete_device(self, device_uuid):
+		# Roll back the test's uncommitted work first so cleanup never commits
+		# devices that other tests left untracked in the same transaction.
+		frappe.db.rollback()
+		for table in ("POS Sync Warning", "POS Outbox Entry", "POS Device Session"):
+			frappe.db.sql(f"delete from `tab{table}` where device=%s", (device_uuid,))
+		frappe.db.sql("delete from `tabPOS Till Device` where name=%s", (device_uuid,))
+		frappe.db.commit()
 
 	@staticmethod
 	def _new_uuid():
@@ -300,6 +310,164 @@ class TestDevice(OutboxFixtureBed):
 		self.assertEqual(device_row.highest_seq_created, 5)
 		self.assertIsNotNone(device_row.last_seen)
 		self.assertEqual(device_row.build, "build-2")
+
+	def test_register_grants_free_slot(self):
+		registration = self._register(self._new_uuid(), persisted=1)
+
+		self.assertIs(registration["offline_slot"], True)
+		row = frappe.db.get_value(
+			"POS Till Device",
+			registration["device"],
+			["offline_slot", "slot_granted_at"],
+			as_dict=True,
+		)
+		self.assertEqual(row.offline_slot, 1)
+		self.assertIsNotNone(row.slot_granted_at)
+
+	def test_no_slot_without_persistence(self):
+		registration = self._register(self._new_uuid(), persisted=0)
+
+		self.assertIs(registration["offline_slot"], False)
+		self.assertEqual(frappe.db.get_value("POS Till Device", registration["device"], "offline_slot"), 0)
+		self.assertEqual(
+			frappe.db.count(
+				"POS Sync Warning",
+				{"warning_type": "device_extra", "device": registration["device"]},
+			),
+			0,
+		)
+
+	def test_takeover_from_recent_clear_holder(self):
+		opening = self.open_pos()
+		holder = self._register(self._new_uuid(), persisted=1)
+		self.assertIs(holder["offline_slot"], True)
+		beat = self._heartbeat(holder, opening, persisted=1)
+		self.assertIs(beat["offline_slot"], True)
+
+		replacement = self._register(self._new_uuid(), persisted=1)
+
+		self.assertIs(replacement["offline_slot"], True)
+		self.assertEqual(frappe.db.get_value("POS Till Device", holder["device"], "offline_slot"), 0)
+		self.assertEqual(frappe.db.get_value("POS Till Device", replacement["device"], "offline_slot"), 1)
+		self.assertEqual(
+			frappe.db.count(
+				"POS Sync Warning",
+				{"warning_type": "device_extra", "device": replacement["device"]},
+			),
+			0,
+		)
+
+	def test_no_takeover_from_silent_or_waiting_holder(self):
+		opening = self.open_pos()
+		holder = self._register(self._new_uuid(), persisted=1)
+		beat = self._heartbeat(holder, opening, persisted=1)
+
+		frappe.db.set_value(
+			"POS Till Device",
+			holder["device"],
+			"last_seen",
+			add_to_date(now_datetime(), seconds=-600),
+		)
+		silent_new = self._register(self._new_uuid(), persisted=1)
+		self.assertIs(silent_new["offline_slot"], False)
+		self.assertEqual(
+			frappe.db.count(
+				"POS Sync Warning",
+				{"warning_type": "device_extra", "device": silent_new["device"]},
+			),
+			1,
+		)
+		repeat = self._register(silent_new["device"], persisted=1)
+		self.assertIs(repeat["offline_slot"], False)
+		self.assertEqual(
+			frappe.db.count(
+				"POS Sync Warning",
+				{"warning_type": "device_extra", "device": silent_new["device"]},
+			),
+			1,
+		)
+		self.assertEqual(frappe.db.get_value("POS Till Device", holder["device"], "offline_slot"), 1)
+
+		waiting_beat = self._heartbeat(
+			holder,
+			opening,
+			secret=beat["secret"],
+			persisted=1,
+			waiting_count=2,
+			waiting_amount=200.0,
+			highest_seq_created=2,
+		)
+		waiting_new = self._register(self._new_uuid(), persisted=1)
+		self.assertIs(waiting_new["offline_slot"], False)
+		self.assertEqual(
+			frappe.db.count(
+				"POS Sync Warning",
+				{"warning_type": "device_extra", "device": waiting_new["device"]},
+			),
+			1,
+		)
+		self.assertEqual(frappe.db.get_value("POS Till Device", holder["device"], "offline_slot"), 1)
+
+		self._heartbeat(
+			holder,
+			opening,
+			secret=waiting_beat["secret"],
+			persisted=1,
+			waiting_count=0,
+			highest_seq_created=3,
+		)
+		unacked_new = self._register(self._new_uuid(), persisted=1)
+		self.assertIs(unacked_new["offline_slot"], False)
+		self.assertEqual(
+			frappe.db.count(
+				"POS Sync Warning",
+				{"warning_type": "device_extra", "device": unacked_new["device"]},
+			),
+			1,
+		)
+		self.assertEqual(frappe.db.get_value("POS Till Device", holder["device"], "offline_slot"), 1)
+
+	def test_heartbeat_grants_slot_when_freed(self):
+		from pos_outbox.api.actions import free_device_slot
+
+		opening = self.open_pos()
+		holder = self._register(self._new_uuid(), persisted=1)
+		self.assertIs(holder["offline_slot"], True)
+		online_only = self._register(self._new_uuid(), persisted=0)
+		self.assertIs(online_only["offline_slot"], False)
+
+		freed = free_device_slot(holder["device"])
+
+		self.assertEqual(freed, {"device": holder["device"], "offline_slot": False})
+		beat = self._heartbeat(online_only, opening, persisted=1)
+		self.assertIs(beat["offline_slot"], True)
+		self.assertEqual(frappe.db.get_value("POS Till Device", online_only["device"], "offline_slot"), 1)
+
+	def test_persisted_zero_releases_slot(self):
+		opening = self.open_pos()
+		registration = self._register(self._new_uuid(), persisted=1)
+		self.assertIs(registration["offline_slot"], True)
+		beat = self._heartbeat(registration, opening, persisted=1)
+		self.assertIs(beat["offline_slot"], True)
+
+		released = self._heartbeat(registration, opening, secret=beat["secret"], persisted=0)
+
+		self.assertIs(released["offline_slot"], False)
+		row = frappe.db.get_value(
+			"POS Till Device",
+			registration["device"],
+			["offline_slot", "slot_granted_at"],
+			as_dict=True,
+		)
+		self.assertEqual(row.offline_slot, 0)
+		self.assertIsNone(row.slot_granted_at)
+		self.assertEqual(
+			frappe.db.count(
+				"POS Till Device",
+				{"pos_profile": self.profile.name, "offline_slot": 1, "status": "Active"},
+			),
+			0,
+		)
 
 	def test_payload_hash_is_key_order_independent(self):
 		self.assertEqual(
