@@ -78,13 +78,40 @@ describe("till_copy", () => {
 			).toBe(false);
 		});
 
-		it("is false for missing, falsy or non-string stamp fields", () => {
+		it("is true when matching empty-string hash components are both empty", () => {
+			const emptyHashes = {
+				app_build: "0.0.1",
+				pos_asset_hash: "",
+				outbox_asset_hash: "",
+			};
+			const copy = makeCopy({ stamp: emptyHashes });
+
+			expect(copyStampMatches(copy, emptyHashes)).toBe(true);
+			expect(copyStampMatches(copy, { ...emptyHashes, app_build: "" })).toBe(false);
+		});
+
+		it("is false when empty and non-empty hash values differ", () => {
+			expect(
+				copyStampMatches(makeCopy({ stamp: { pos_asset_hash: "" } }), STAMP)
+			).toBe(false);
+			expect(
+				copyStampMatches(makeCopy(), { ...STAMP, outbox_asset_hash: "" })
+			).toBe(false);
+		});
+
+		it("is false for missing or non-string stamp fields", () => {
 			expect(copyStampMatches(null, STAMP)).toBe(false);
 			expect(copyStampMatches({}, STAMP)).toBe(false);
 			expect(copyStampMatches({ stamp: { ...STAMP } }, null)).toBe(false);
+			expect(copyStampMatches({ stamp: { app_build: "0.0.1" } }, { app_build: "0.0.1" })).toBe(
+				false
+			);
 			expect(copyStampMatches(makeCopy({ stamp: { app_build: "" } }), STAMP)).toBe(false);
 			expect(copyStampMatches(makeCopy({ stamp: { pos_asset_hash: undefined } }), STAMP)).toBe(false);
 			expect(copyStampMatches(makeCopy({ stamp: { outbox_asset_hash: 1 } }), STAMP)).toBe(false);
+			expect(copyStampMatches(makeCopy({ stamp: { app_build: 1 } }), { ...STAMP, app_build: "1" })).toBe(
+				false
+			);
 			expect(copyStampMatches(makeCopy(), { ...STAMP, app_build: "" })).toBe(false);
 		});
 	});
@@ -110,6 +137,38 @@ describe("till_copy", () => {
 			expect(outbox.clearTillCopy).not.toHaveBeenCalled();
 		});
 
+		it("clears a corrupted non-object stored value", async () => {
+			const outbox = makeOutbox("corrupted");
+
+			expect(await loadTillCopy({ outbox, config: CONFIG })).toBeNull();
+			expect(outbox.clearTillCopy).toHaveBeenCalledTimes(1);
+			expect(outbox.getStored()).toBeNull();
+		});
+
+		it("accepts matching empty-string fallback hashes when no till_copy_stamp is provided", async () => {
+			const copy = makeCopy({
+				stamp: { app_build: "0.0.1", pos_asset_hash: "", outbox_asset_hash: "" },
+			});
+			const outbox = makeOutbox(copy);
+
+			const loaded = await loadTillCopy({ outbox, config: { build: "0.0.1" } });
+
+			expect(loaded).toEqual(copy);
+			expect(outbox.clearTillCopy).not.toHaveBeenCalled();
+		});
+
+		it("clears a copy with non-empty hashes when the fallback hashes are empty", async () => {
+			const copy = makeCopy({
+				stamp: { app_build: "0.0.1", pos_asset_hash: "/assets/old.js", outbox_asset_hash: "" },
+			});
+			const outbox = makeOutbox(copy);
+
+			const loaded = await loadTillCopy({ outbox, config: { build: "0.0.1" } });
+
+			expect(loaded).toBeNull();
+			expect(outbox.clearTillCopy).toHaveBeenCalledTimes(1);
+		});
+
 		it("clears a stamp-mismatched copy and leaves outbox entries untouched", async () => {
 			const stale = makeCopy({ stamp: { pos_asset_hash: "/assets/old.js" } });
 			const entries = [{ uuid: "entry-1", status: "pending" }];
@@ -128,9 +187,9 @@ describe("till_copy", () => {
 			expect(outbox.getTillCopy).toHaveBeenCalledTimes(1);
 		});
 
-		it("uses config.build when no till_copy_stamp is provided", async () => {
+		it("uses config.build as app_build when no till_copy_stamp is provided", async () => {
 			const copy = makeCopy({
-				stamp: { app_build: "0.0.1", pos_asset_hash: "", outbox_asset_hash: "" },
+				stamp: { app_build: "0.0.2", pos_asset_hash: "", outbox_asset_hash: "" },
 			});
 			const outbox = makeOutbox(copy);
 
@@ -162,6 +221,26 @@ describe("till_copy", () => {
 			});
 			expect(outbox.saveTillCopy).toHaveBeenCalledWith(fetched);
 			expect(result).toBe(fetched);
+			expect(outbox.clearTillCopy).not.toHaveBeenCalled();
+		});
+
+		it("saves a fetched copy with matching empty-string hashes", async () => {
+			const config = { build: "0.0.1" };
+			const fetched = makeCopy({
+				stamp: { app_build: "0.0.1", pos_asset_hash: "", outbox_asset_hash: "" },
+			});
+			const outbox = makeOutbox(null);
+			const rpc = vi.fn(async () => fetched);
+
+			const result = await refreshTillCopy({
+				outbox,
+				rpc,
+				config,
+				profile: "Main POS",
+			});
+
+			expect(result).toBe(fetched);
+			expect(outbox.saveTillCopy).toHaveBeenCalledWith(fetched);
 			expect(outbox.clearTillCopy).not.toHaveBeenCalled();
 		});
 

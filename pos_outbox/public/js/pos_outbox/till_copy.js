@@ -40,11 +40,18 @@ export function copyStampMatches(copy, stamp) {
 	for (const key of STAMP_KEYS) {
 		const expected = stamp[key];
 		const got = actual[key];
-		if (typeof expected !== "string" || !expected) return false;
-		if (typeof got !== "string" || !got) return false;
+		if (typeof expected !== "string" || typeof got !== "string") return false;
 		if (got !== expected) return false;
 	}
 	return true;
+}
+
+async function clearStoredCopy(outbox) {
+	try {
+		if (typeof outbox.clearTillCopy === "function") await outbox.clearTillCopy();
+	} catch (err) {
+		// A failed delete still leaves the mismatched copy unusable.
+	}
 }
 
 export async function loadTillCopy({ outbox, config } = {}) {
@@ -55,13 +62,13 @@ export async function loadTillCopy({ outbox, config } = {}) {
 	} catch (err) {
 		return null;
 	}
-	if (!copy || typeof copy !== "object") return null;
-	if (copyStampMatches(copy, expectedStamp(config))) return copy;
-	try {
-		if (typeof outbox.clearTillCopy === "function") await outbox.clearTillCopy();
-	} catch (err) {
-		// A failed delete still leaves the mismatched copy unusable.
+	if (copy === null || copy === undefined) return null;
+	if (typeof copy !== "object" || Array.isArray(copy)) {
+		await clearStoredCopy(outbox);
+		return null;
 	}
+	if (copyStampMatches(copy, expectedStamp(config))) return copy;
+	await clearStoredCopy(outbox);
 	return null;
 }
 
