@@ -382,6 +382,49 @@ describe("Outbox store", () => {
 		expect(second.seq).toBe(2);
 	});
 
+	it("saveTillCopy/getTillCopy/clearTillCopy round-trip in meta", async () => {
+		const { outbox, name } = await freshOutbox();
+		expect(await outbox.getTillCopy()).toBeNull();
+
+		const tillCopy = {
+			schema: 1,
+			captured_at: "2026-12-26T10:00:00.000Z",
+			stamp: {
+				app_build: "0.0.1",
+				pos_asset_hash: "/assets/erpnext/dist/js/point-of-sale.bundle.ABC.js",
+				outbox_asset_hash: "/assets/pos_outbox/dist/js/pos_outbox.bundle.XYZ.js",
+			},
+			pos_profile: "Main POS",
+			profile: { company: "_Test Company" },
+			items: [],
+			stock: { "Stores - _TC": { ITEM: 3 } },
+		};
+		await outbox.saveTillCopy(tillCopy);
+		expect(await outbox.getTillCopy()).toEqual(tillCopy);
+		expect(await outbox.getMeta("till_copy")).toEqual(tillCopy);
+
+		const other = await openOutbox(name);
+		openHandles.push(other);
+		expect(await other.getTillCopy()).toEqual(tillCopy);
+
+		// Till copy lives in meta only; entries and device stay untouched.
+		expect(await outbox.getDevice()).toEqual({
+			uuid: "dev-1",
+			code: "T1",
+			secret: "secret-1",
+		});
+		expect(await outbox.pending()).toEqual([]);
+
+		await outbox.clearTillCopy();
+		expect(await outbox.getTillCopy()).toBeNull();
+		expect(await other.getTillCopy()).toBeNull();
+		expect(await outbox.getMeta("till_copy")).toBeNull();
+
+		const entry = await outbox.commitSale(sale());
+		expect(entry.seq).toBe(1);
+		expect(await outbox.getTillCopy()).toBeNull();
+	});
+
 	it("exportAll returns a JSON Blob of all entries", async () => {
 		const { outbox } = await freshOutbox();
 		const first = await outbox.commitSale(sale());

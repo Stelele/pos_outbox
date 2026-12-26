@@ -188,6 +188,18 @@ export class Outbox {
 		});
 	}
 
+	async getTillCopy() {
+		return this.getMeta("till_copy");
+	}
+
+	async saveTillCopy(copy) {
+		await this.setMeta("till_copy", copy ?? null);
+	}
+
+	async clearTillCopy() {
+		await this.deleteMeta("till_copy");
+	}
+
 	async commitSale({
 		payload,
 		user,
