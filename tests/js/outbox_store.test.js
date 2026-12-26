@@ -425,6 +425,26 @@ describe("Outbox store", () => {
 		expect(await outbox.getTillCopy()).toBeNull();
 	});
 
+	it("clearTillCopy preserves pending outbox entries and next_seq", async () => {
+		const { outbox } = await freshOutbox();
+		const first = await outbox.commitSale(sale());
+		await outbox.saveTillCopy({
+			schema: 1,
+			captured_at: "2026-12-26T10:00:00.000Z",
+			stamp: { app_build: "0.0.1", pos_asset_hash: "", outbox_asset_hash: "" },
+			pos_profile: "Main POS",
+		});
+
+		await outbox.clearTillCopy();
+
+		expect(await outbox.getTillCopy()).toBeNull();
+		expect(await outbox.getMeta("till_copy")).toBeNull();
+		const pending = await outbox.pending();
+		expect(pending.map((entry) => entry.uuid)).toEqual([first.uuid]);
+		const second = await outbox.commitSale(sale({ sale_time: "2026-12-19 10:01:00" }));
+		expect(second.seq).toBe(2);
+	});
+
 	it("exportAll returns a JSON Blob of all entries", async () => {
 		const { outbox } = await freshOutbox();
 		const first = await outbox.commitSale(sale());

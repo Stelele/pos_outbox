@@ -1,11 +1,11 @@
 """Server-built till copy and asset stamp for offline selling."""
 
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt, getdate, now_datetime, today
+from frappe.utils import cint, flt, getdate, today
 
 from erpnext.accounts.doctype.pos_profile.pos_profile import get_item_groups
 from erpnext.selling.page.point_of_sale.point_of_sale import check_pos_profile_access
@@ -15,6 +15,15 @@ from pos_outbox import settings as outbox_settings
 
 SCHEMA = 1
 CUSTOMER_LIMIT = 5000
+
+
+def _captured_at_iso() -> str:
+	"""UTC timestamp with millisecond precision (safe for browser Date.parse)."""
+	return (
+		datetime.now(timezone.utc)
+		.isoformat(timespec="milliseconds")
+		.replace("+00:00", "Z")
+	)
 
 _ITEM_PRICE_FIELDS = [
 	"item_code",
@@ -99,6 +108,22 @@ def _first_customer() -> str | None:
 	)
 
 
+def _apply_set_missing_values(doc, profile) -> dict | None:
+	"""Run set_missing_values on the in-memory template; log expected validation failures."""
+	try:
+		return doc.set_missing_values()
+	except frappe.ValidationError:
+		# A sparse profile still needs a usable template; fall back to profile fields.
+		frappe.log_error(
+			title="POS Outbox till copy template fallback",
+			message=(
+				f"POS Profile {profile.name}: set_missing_values failed; using profile fields\n"
+				f"{frappe.get_traceback()}"
+			),
+		)
+		return None
+
+
 def _build_template(profile) -> dict:
 	"""Build the offline POS Invoice template from an in-memory POS Invoice."""
 	profile_taxes = _template_taxes(profile)
@@ -129,12 +154,7 @@ def _build_template(profile) -> dict:
 			doc.set(fieldname, value)
 	doc.set_warehouse = profile.get("warehouse")
 
-	response = None
-	try:
-		response = doc.set_missing_values()
-	except Exception:
-		# A sparse profile still needs a usable template; fall back to profile fields.
-		response = None
+	response = _apply_set_missing_values(doc, profile)
 
 	doc_taxes = [_row_dict(row) for row in doc.get("taxes") or []]
 	taxes = doc_taxes or profile_taxes
@@ -221,7 +241,7 @@ def _mode_account(mode_of_payment: str, company: str, row=None) -> str | None:
 	return (row.get("default_account") if row is not None else None) or None
 
 
-def _profile_payload(profile, template, item_groups, configured_groups) -> dict:
+def _profile_payload(profile, template, item_groups) -> dict:
 	payment_modes = []
 	for row in profile.get("payments") or []:
 		mode = row.get("mode_of_payment")
@@ -273,7 +293,7 @@ def _pick_item_tax(rows, tax_category):
 			continue
 		candidates.append(row)
 	if not candidates:
-		candidates = list(rows)
+		return None
 	if tax_category:
 		exact = [row for row in candidates if (row.get("tax_category") or "") == tax_category]
 		no_category = [row for row in candidates if not row.get("tax_category")]
@@ -285,7 +305,14 @@ def _pick_item_tax(rows, tax_category):
 	return candidates[0].get("item_tax_template") or None
 
 
-def _item_tax_template(item_code: str, item_group: str, item_taxes: dict, tax_category):
+def _item_tax_template(
+	item_code: str,
+	item_group: str,
+	item_taxes: dict,
+	group_taxes: dict,
+	group_parents: dict,
+	tax_category,
+):
 	template = _pick_item_tax(item_taxes.get(item_code, []), tax_category)
 	if template:
 		return template
@@ -293,16 +320,10 @@ def _item_tax_template(item_code: str, item_group: str, item_taxes: dict, tax_ca
 	seen = set()
 	while group and group not in seen:
 		seen.add(group)
-		rows = frappe.get_all(
-			"Item Tax",
-			filters={"parent": group, "parenttype": "Item Group"},
-			fields=["item_tax_template", "tax_category", "valid_from"],
-			ignore_permissions=True,
-		)
-		template = _pick_item_tax(rows, tax_category)
+		template = _pick_item_tax(group_taxes.get(group, []), tax_category)
 		if template:
 			return template
-		group = frappe.db.get_value("Item Group", group, "parent_item_group")
+		group = group_parents.get(group)
 	return None
 
 
@@ -394,6 +415,33 @@ def _items_payload(profile, item_groups, configured_groups) -> list[dict]:
 	):
 		item_taxes.setdefault(row.parent, []).append(row)
 
+	# Preload Item Group parents and tax rows once for every ancestor group used.
+	group_parents: dict[str, str | None] = {}
+	for row in frappe.get_all(
+		"Item Group",
+		fields=["name", "parent_item_group"],
+		ignore_permissions=True,
+	):
+		group_parents[row.name] = row.parent_item_group or None
+	group_names: set[str] = set()
+	for row in items:
+		group = row.item_group
+		while group and group not in group_names:
+			group_names.add(group)
+			group = group_parents.get(group)
+	group_taxes: dict[str, list[dict]] = {}
+	if group_names:
+		for row in frappe.get_all(
+			"Item Tax",
+			filters={
+				"parent": ["in", sorted(group_names)],
+				"parenttype": "Item Group",
+			},
+			fields=["parent", "item_tax_template", "tax_category", "valid_from"],
+			ignore_permissions=True,
+		):
+			group_taxes.setdefault(row.parent, []).append(row)
+
 	rates_by_item: dict[str, dict] = {}
 	price_list = profile.get("selling_price_list")
 	if price_list:
@@ -437,8 +485,6 @@ def _items_payload(profile, item_groups, configured_groups) -> list[dict]:
 		bucket = rates_by_item.get(row.name) or {"rates": {}, "currency": None}
 		rates = bucket["rates"]
 		price_list_rate = rates.get(row.stock_uom)
-		if price_list_rate is None and rates:
-			price_list_rate = next(iter(rates.values()))
 		payload.append(
 			{
 				"item_code": row.name,
@@ -452,7 +498,12 @@ def _items_payload(profile, item_groups, configured_groups) -> list[dict]:
 				"has_batch_no": cint(row.has_batch_no),
 				"has_serial_no": cint(row.has_serial_no),
 				"item_tax_template": _item_tax_template(
-					row.name, row.item_group, item_taxes, tax_category
+					row.name,
+					row.item_group,
+					item_taxes,
+					group_taxes,
+					group_parents,
+					tax_category,
 				),
 				"income_account": defaults.get("income_account") or profile_income,
 				"expense_account": defaults.get("expense_account") or profile_expense,
@@ -476,13 +527,12 @@ def _stock_payload(profile, item_codes: list[str]) -> dict:
 	code_set = set(item_codes)
 	rows = frappe.get_all(
 		"Bin",
-		filters={"warehouse": warehouse},
+		filters={"warehouse": warehouse, "item_code": ["in", sorted(code_set)]},
 		fields=["item_code", "actual_qty"],
 		ignore_permissions=True,
 	)
 	for row in rows:
-		if row.item_code in code_set:
-			stock[warehouse][row.item_code] = flt(row.actual_qty)
+		stock[warehouse][row.item_code] = flt(row.actual_qty)
 	return stock
 
 
@@ -572,9 +622,9 @@ def _company_payload(profile) -> dict:
 def get_till_copy(pos_profile: str) -> dict:
 	"""Return the complete till copy for a POS Profile."""
 	_require_staff_user()
-	pos_profile = (pos_profile or "").strip()
-	if not pos_profile:
+	if not isinstance(pos_profile, str) or not pos_profile.strip():
 		frappe.throw(_("POS Profile is required."))
+	pos_profile = pos_profile.strip()
 	if not frappe.db.exists("POS Profile", pos_profile):
 		frappe.throw(_("POS Profile not found: {0}").format(pos_profile))
 	_check_pos_profile_access(pos_profile)
@@ -593,10 +643,10 @@ def get_till_copy(pos_profile: str) -> dict:
 
 	return {
 		"schema": SCHEMA,
-		"captured_at": now_datetime().isoformat(),
+		"captured_at": _captured_at_iso(),
 		"stamp": till_copy_stamp(),
 		"pos_profile": profile.name,
-		"profile": _profile_payload(profile, template, item_groups, configured_groups),
+		"profile": _profile_payload(profile, template, item_groups),
 		"template": template,
 		"items": items,
 		"taxes": taxes,

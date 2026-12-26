@@ -81,27 +81,37 @@ export async function refreshTillCopy({
 	now = () => Date.now(),
 } = {}) {
 	const existing = await loadTillCopy({ outbox, config });
-	if (existing) {
-		const capturedMs = Date.parse(existing.captured_at);
-		if (Number.isFinite(capturedMs) && now() - capturedMs < freshMs) {
-			return existing;
+	const expectedProfile = typeof profile === "string" && profile ? profile : null;
+	const reusable =
+		existing && (!expectedProfile || existing.pos_profile === expectedProfile) ? existing : null;
+	if (reusable) {
+		const capturedMs = Date.parse(reusable.captured_at);
+		const age = now() - capturedMs;
+		// A future timestamp or one at/over the limit is not fresh.
+		if (Number.isFinite(capturedMs) && age >= 0 && age < freshMs) {
+			return reusable;
 		}
 	}
 	const expected = expectedStamp(config);
-	if (typeof rpc !== "function") return existing ?? null;
+	if (typeof rpc !== "function") return reusable;
 	let fetched = null;
 	try {
 		fetched = await rpc("pos_outbox.api.till_copy.get_till_copy", { pos_profile: profile });
 	} catch (err) {
-		return existing ?? null;
+		return reusable;
 	}
-	if (!fetched || typeof fetched !== "object" || !copyStampMatches(fetched, expected)) {
-		return existing ?? null;
+	if (
+		!fetched ||
+		typeof fetched !== "object" ||
+		(expectedProfile && fetched.pos_profile !== expectedProfile) ||
+		!copyStampMatches(fetched, expected)
+	) {
+		return reusable;
 	}
 	try {
 		await outbox.saveTillCopy(fetched);
 	} catch (err) {
-		return existing ?? null;
+		return reusable;
 	}
 	return fetched;
 }

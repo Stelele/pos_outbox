@@ -392,5 +392,169 @@ describe("till_copy", () => {
 			expect(outbox.getStored()).toBeNull();
 			expect(outbox.saveTillCopy).not.toHaveBeenCalled();
 		});
+
+		it("treats a future captured_at as stale and fetches", async () => {
+			const future = makeCopy({ captured_at: "2026-12-26T10:10:00.000Z" });
+			const fresh = makeCopy({ captured_at: "2026-12-26T10:00:00.000Z" });
+			const outbox = makeOutbox(future);
+			const rpc = vi.fn(async () => fresh);
+			const now = () => Date.parse("2026-12-26T10:00:00.000Z");
+
+			const result = await refreshTillCopy({
+				outbox,
+				rpc,
+				config: CONFIG,
+				profile: "Main POS",
+				now,
+			});
+
+			expect(rpc).toHaveBeenCalledTimes(1);
+			expect(result).toBe(fresh);
+			expect(outbox.saveTillCopy).toHaveBeenCalledWith(fresh);
+		});
+
+		it("treats a copy at exactly the age limit as stale and fetches", async () => {
+			const boundary = makeCopy({ captured_at: "2026-12-26T09:30:00.000Z" });
+			const fresh = makeCopy({ captured_at: "2026-12-26T10:00:00.000Z" });
+			const outbox = makeOutbox(boundary);
+			const rpc = vi.fn(async () => fresh);
+			const now = () => Date.parse("2026-12-26T10:00:00.000Z");
+
+			const result = await refreshTillCopy({
+				outbox,
+				rpc,
+				config: CONFIG,
+				profile: "Main POS",
+				freshMs: 30 * 60 * 1000,
+				now,
+			});
+
+			expect(rpc).toHaveBeenCalledTimes(1);
+			expect(result).toBe(fresh);
+		});
+
+		it("does not treat a fresh copy for another profile as reusable", async () => {
+			const other = makeCopy({ pos_profile: "Other POS" });
+			const fetched = makeCopy({ pos_profile: "Main POS" });
+			const outbox = makeOutbox(other);
+			const rpc = vi.fn(async () => fetched);
+			const now = () => Date.parse("2026-12-26T10:00:00.000Z");
+
+			const result = await refreshTillCopy({
+				outbox,
+				rpc,
+				config: CONFIG,
+				profile: "Main POS",
+				now,
+			});
+
+			expect(rpc).toHaveBeenCalledTimes(1);
+			expect(result).toBe(fetched);
+			expect(outbox.saveTillCopy).toHaveBeenCalledWith(fetched);
+		});
+
+		it("returns null instead of another profile's copy when fetch fails", async () => {
+			const other = makeCopy({ pos_profile: "Other POS" });
+			const outbox = makeOutbox(other);
+			const rpc = vi.fn(async () => {
+				throw new Error("offline");
+			});
+
+			const result = await refreshTillCopy({
+				outbox,
+				rpc,
+				config: CONFIG,
+				profile: "Main POS",
+			});
+
+			expect(result).toBeNull();
+		});
+
+		it("rejects a fetched copy for another profile without saving it", async () => {
+			const outbox = makeOutbox(null);
+			const wrong = makeCopy({ pos_profile: "Other POS" });
+			const rpc = vi.fn(async () => wrong);
+
+			const result = await refreshTillCopy({
+				outbox,
+				rpc,
+				config: CONFIG,
+				profile: "Main POS",
+			});
+
+			expect(result).toBeNull();
+			expect(outbox.saveTillCopy).not.toHaveBeenCalled();
+		});
+
+		it("returns the old valid copy when saving the fetched copy fails", async () => {
+			const stale = makeCopy({ captured_at: "2026-12-26T09:00:00.000Z" });
+			const fresh = makeCopy({ captured_at: "2026-12-26T10:00:00.000Z" });
+			const outbox = makeOutbox(stale);
+			outbox.saveTillCopy = vi.fn(async () => {
+				throw new Error("quota");
+			});
+			const rpc = vi.fn(async () => fresh);
+			const now = () => Date.parse("2026-12-26T10:00:00.000Z");
+
+			const result = await refreshTillCopy({
+				outbox,
+				rpc,
+				config: CONFIG,
+				profile: "Main POS",
+				now,
+			});
+
+			expect(result).toBe(stale);
+		});
+
+		it("returns null when saving the fetched copy fails and no old copy exists", async () => {
+			const outbox = makeOutbox(null);
+			outbox.saveTillCopy = vi.fn(async () => {
+				throw new Error("quota");
+			});
+			const rpc = vi.fn(async () => makeCopy());
+
+			const result = await refreshTillCopy({
+				outbox,
+				rpc,
+				config: CONFIG,
+				profile: "Main POS",
+			});
+
+			expect(result).toBeNull();
+		});
+
+		it("keeps the old valid copy when the rpc resolves null", async () => {
+			const stale = makeCopy({ captured_at: "2026-12-26T09:00:00.000Z" });
+			const outbox = makeOutbox(stale);
+			const rpc = vi.fn(async () => null);
+			const now = () => Date.parse("2026-12-26T10:00:00.000Z");
+
+			const result = await refreshTillCopy({
+				outbox,
+				rpc,
+				config: CONFIG,
+				profile: "Main POS",
+				now,
+			});
+
+			expect(result).toBe(stale);
+			expect(outbox.saveTillCopy).not.toHaveBeenCalled();
+		});
+
+		it("returns null when the rpc resolves null and no old copy exists", async () => {
+			const outbox = makeOutbox(null);
+			const rpc = vi.fn(async () => null);
+
+			const result = await refreshTillCopy({
+				outbox,
+				rpc,
+				config: CONFIG,
+				profile: "Main POS",
+			});
+
+			expect(result).toBeNull();
+			expect(outbox.saveTillCopy).not.toHaveBeenCalled();
+		});
 	});
 });

@@ -1,13 +1,15 @@
 import random
 import uuid
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
 import frappe
-from frappe.utils import flt, get_datetime
+from frappe.utils import add_days, flt, get_datetime, today
 
 from pos_outbox import __version__
 from pos_outbox import settings as outbox_settings
 from pos_outbox.api.boot import get_till_config
-from pos_outbox.api.till_copy import get_till_copy, till_copy_stamp
+from pos_outbox.api.till_copy import _pick_item_tax, get_till_copy, till_copy_stamp
 from pos_outbox.tests.fixtures import COMPANY, WAREHOUSE, OutboxFixtureBed
 
 
@@ -34,7 +36,15 @@ class TestTillCopy(OutboxFixtureBed):
 		)
 		return doc.name
 
-	def _create_item(self, item_group):
+	def _ensure_uom(self, name="OBOX Box"):
+		if not frappe.db.exists("UOM", name):
+			frappe.get_doc({"doctype": "UOM", "uom_name": name}).insert(ignore_permissions=True)
+			self.addCleanup(
+				frappe.delete_doc, "UOM", name, ignore_permissions=True, force=True
+			)
+		return name
+
+	def _create_item(self, item_group, uoms=None):
 		item_code = self._unique("OBOX-TC-Item")
 		frappe.get_doc(
 			{
@@ -45,6 +55,7 @@ class TestTillCopy(OutboxFixtureBed):
 				"stock_uom": "Nos",
 				"is_stock_item": 1,
 				"is_sales_item": 1,
+				"uoms": uoms or [],
 			}
 		).insert(ignore_permissions=True)
 		self.addCleanup(
@@ -116,8 +127,13 @@ class TestTillCopy(OutboxFixtureBed):
 		copy = get_till_copy(self.profile.name)
 
 		self.assertEqual(copy["schema"], 1)
-		self.assertIsInstance(copy["captured_at"], str)
-		self.assertIsInstance(get_datetime(copy["captured_at"]), object)
+		captured = copy["captured_at"]
+		self.assertIsInstance(captured, str)
+		self.assertTrue(captured.endswith("Z"), captured)
+		parsed = datetime.fromisoformat(captured.replace("Z", "+00:00"))
+		self.assertEqual(parsed.utcoffset(), timedelta(0))
+		self.assertIsInstance(get_datetime(captured), object)
+		self.assertLess(abs((datetime.now(timezone.utc) - parsed).total_seconds()), 120)
 
 		stamp = copy["stamp"]
 		self.assertEqual(stamp, till_copy_stamp())
@@ -298,6 +314,65 @@ class TestTillCopy(OutboxFixtureBed):
 		copy = get_till_copy(self.profile.name)
 
 		self.assertEqual(copy["stock"][WAREHOUSE][self.item_code], 7.0)
+
+	def test_till_copy_rejects_non_string_pos_profile(self):
+		# Frappe's whitelist layer rejects non-string JSON args before the handler.
+		for bad in (None, 123, [self.profile.name], {"name": self.profile.name}):
+			with self.assertRaises(frappe.FrappeTypeError):
+				get_till_copy(bad)
+		for blank in ("", "   "):
+			with self.assertRaises(frappe.ValidationError):
+				get_till_copy(blank)
+
+	def test_till_copy_price_list_rate_requires_stock_uom_price(self):
+		group = self._create_item_group()
+		box_uom = self._ensure_uom("OBOX Box")
+		item = self._create_item(group, uoms=[{"uom": box_uom, "conversion_factor": 12}])
+		self._create_item_price(item, rate=900, uom=box_uom)
+		self.profile.append("item_groups", {"item_group": group})
+		self.profile.save(ignore_permissions=True)
+
+		copy = get_till_copy(self.profile.name)
+		row = next(entry for entry in copy["items"] if entry["item_code"] == item)
+
+		self.assertEqual(row["price_list_rate_by_uom"], {box_uom: 900.0})
+		self.assertIsNone(row["price_list_rate"])
+
+	def test_pick_item_tax_skips_future_rows(self):
+		tomorrow = add_days(today(), 1)
+		yesterday = add_days(today(), -1)
+		self.assertIsNone(
+			_pick_item_tax([{"item_tax_template": "Future", "valid_from": tomorrow}], None)
+		)
+		self.assertEqual(
+			_pick_item_tax(
+				[
+					{"item_tax_template": "Old", "valid_from": yesterday},
+					{"item_tax_template": "Future", "valid_from": tomorrow},
+				],
+				None,
+			),
+			"Old",
+		)
+
+	def test_till_copy_template_falls_back_and_logs_validation_error(self):
+		doc_cls = type(frappe.new_doc("POS Invoice"))
+		with patch.object(doc_cls, "set_missing_values", side_effect=frappe.ValidationError("boom")):
+			with patch.object(frappe, "log_error") as log_error:
+				copy = get_till_copy(self.profile.name)
+
+		self.assertEqual(copy["template"]["company"], COMPANY)
+		self.assertEqual(copy["template"]["selling_price_list"], "Standard Selling")
+		self.assertTrue(log_error.called)
+		self.assertEqual(
+			log_error.call_args.kwargs["title"], "POS Outbox till copy template fallback"
+		)
+
+	def test_till_copy_template_unexpected_error_propagates(self):
+		doc_cls = type(frappe.new_doc("POS Invoice"))
+		with patch.object(doc_cls, "set_missing_values", side_effect=RuntimeError("boom")):
+			with self.assertRaises(RuntimeError):
+				get_till_copy(self.profile.name)
 
 	def test_boot_config_includes_stamp_and_limit(self):
 		config = get_till_config()
