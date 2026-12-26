@@ -190,10 +190,9 @@ def register_device(device_uuid: str, pos_profile: str, user_agent: str, persist
 	# concurrent registrations serialize on slot assignment.
 	existing_profile = frappe.db.get_value("POS Till Device", device_uuid, "pos_profile")
 	locked_profile = _lock_profile(existing_profile or pos_profile)
-	try:
+	doc = None
+	if _lock_device_row(device_uuid):
 		doc = frappe.get_doc("POS Till Device", device_uuid, for_update=True)
-	except frappe.DoesNotExistError:
-		doc = None
 
 	if doc is not None:
 		if doc.pos_profile and doc.pos_profile != locked_profile.name:

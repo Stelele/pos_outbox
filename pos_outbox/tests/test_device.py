@@ -324,6 +324,17 @@ class TestDevice(OutboxFixtureBed):
 		self.assertEqual(row.offline_slot, 1)
 		self.assertIsNotNone(row.slot_granted_at)
 
+	def test_first_registration_leaves_message_log_clean(self):
+		previous_log = list(getattr(frappe.local, "message_log", []) or [])
+		frappe.local.message_log = []
+		self.addCleanup(setattr, frappe.local, "message_log", previous_log)
+
+		device_uuid = self._new_uuid()
+		registration = self._register(device_uuid)
+
+		self.assertEqual(registration["device"], device_uuid)
+		self.assertEqual(frappe.local.message_log, [])
+
 	def test_no_slot_without_persistence(self):
 		registration = self._register(self._new_uuid(), persisted=0)
 
