@@ -24,6 +24,7 @@
   "warning",
   "voids",
   "outcome_delivered",
+  "reprint_count",
   "section_break_payload",
   "payload"
  ],
@@ -141,6 +142,12 @@
    "fieldname": "outcome_delivered",
    "fieldtype": "Check",
    "label": "Outcome Delivered"
+  },
+  {
+   "default": "0",
+   "fieldname": "reprint_count",
+   "fieldtype": "Int",
+   "label": "Reprint Count"
   },
   {
    "fieldname": "section_break_payload",

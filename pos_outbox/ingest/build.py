@@ -1,6 +1,6 @@
 """Build a POS Invoice from a till snapshot."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import frappe
 from erpnext.stock.get_item_details import get_price_list_rate_for
@@ -8,8 +8,15 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, flt, get_datetime, getdate, now_datetime
 
+from pos_outbox import settings as outbox_settings
+
 PRICE_CHANGE_NOT_ALLOWED = "Price change not allowed on this till"
 PAID_MISMATCH = "Paid amount does not match the server total"
+OFFLINE_NON_CASH = "Card and EcoCash need internet — take cash or wait."
+CASH_ROUNDING_TOLERANCE = 0.05
+OFFLINE_TIME_GRACE_MINUTES = 5
+OFFLINE_DAY_BOUNDARY = "Offline sale is after the session's day boundary"
+OFFLINE_TIME_LIMIT = "Offline sale is beyond the offline time limit"
 
 
 class PriceChangeNotAllowed(frappe.ValidationError):
@@ -111,12 +118,126 @@ def _validate_price_limits(doc, profile, payload_items):
 		raise PriceChangeNotAllowed(PRICE_CHANGE_NOT_ALLOWED, undercharge=undercharge)
 
 
-def _validate_payments_match_total(doc):
+def _validate_payments_match_total(doc, tolerance: float = 0.0):
 	precision = doc.precision("grand_total")
 	server_total = flt(doc.rounded_total) or flt(doc.grand_total)
 	paid_total = sum(flt(row.amount) for row in doc.get("payments") or [])
-	if flt(server_total, precision) != flt(paid_total, precision):
+	difference = abs(flt(server_total, precision) - flt(paid_total, precision))
+	if difference > flt(tolerance, precision) + 1e-9:
 		raise frappe.ValidationError(PAID_MISMATCH)
+
+
+def _validate_offline_payments(doc, profile) -> None:
+	profile_modes = {row.mode_of_payment for row in profile.get("payments") or []}
+	cash_modes: dict[str, bool] = {}
+	for payment in doc.get("payments") or []:
+		mode = payment.get("mode_of_payment")
+		if not mode:
+			raise frappe.ValidationError(OFFLINE_NON_CASH)
+		if mode not in cash_modes:
+			cash_modes[mode] = mode in profile_modes and (
+				frappe.db.get_value("Mode of Payment", mode, "type") or ""
+			) == "Cash"
+		if not cash_modes[mode]:
+			raise frappe.ValidationError(OFFLINE_NON_CASH)
+
+
+def validate_offline_window(entry: dict) -> None:
+	"""Reject offline sales after the session's day boundary or offline time limit."""
+	sale_time = get_datetime(entry.get("sale_time"))
+	opening_entry = entry.get("opening_entry")
+	day_end = outbox_settings.day_end_for(opening_entry)
+	if sale_time >= day_end:
+		raise frappe.ValidationError(OFFLINE_DAY_BOUNDARY)
+
+	session = (
+		frappe.db.get_value(
+			"POS Device Session",
+			{"device": entry.get("device"), "opening_entry": opening_entry},
+			["time_limit_anchor", "delivered_limit_hours"],
+			as_dict=True,
+		)
+		or {}
+	)
+	anchor = session.get("time_limit_anchor")
+	if not anchor:
+		raise frappe.ValidationError(OFFLINE_TIME_LIMIT)
+	effective = max(
+		flt(session.get("delivered_limit_hours")),
+		flt(outbox_settings.offline_time_limit_hours(entry.get("pos_profile"))),
+	)
+	deadline = get_datetime(anchor) + timedelta(
+		hours=effective, minutes=OFFLINE_TIME_GRACE_MINUTES
+	)
+	if sale_time > deadline:
+		raise frappe.ValidationError(OFFLINE_TIME_LIMIT)
+
+
+def offline_price_mismatches(doc, profile) -> list[dict]:
+	"""Compare each charged offline rate with the profile price list."""
+	mismatches = []
+	for row in doc.get("items") or []:
+		list_rate = flt(_price_list_rate(doc, row, profile))
+		if not list_rate:
+			continue
+		charged_rate = flt(row.rate)
+		diff = charged_rate - list_rate
+		if abs(diff) <= 1e-6:
+			continue
+		mismatches.append(
+			{
+				"item_code": row.item_code,
+				"charged_rate": charged_rate,
+				"list_rate": list_rate,
+				"direction": "overcharge" if diff > 0 else "undercharge",
+				"amount": abs(diff) * flt(row.qty),
+			}
+		)
+	return mismatches
+
+
+def _unconsolidated_pos_qty(doc, item_code, warehouse) -> float:
+	"""Stock qty sold on submitted POS Invoices not yet consolidated into Bin."""
+	# POS Invoices update stock when the POS Closing Entry consolidates them,
+	# so Bin does not include them yet. Subtract them to get the real projection.
+	rows = frappe.db.sql(
+		"""select coalesce(sum(pii.stock_qty), 0)
+		from `tabPOS Invoice Item` pii
+		join `tabPOS Invoice` pi on pi.name = pii.parent
+		where pi.docstatus = 1 and ifnull(pi.consolidated_invoice, '') = ''
+		  and pi.company = %s and pii.item_code = %s and pii.warehouse = %s""",
+		(doc.get("company"), item_code, warehouse),
+	)
+	return flt(rows[0][0]) if rows else 0.0
+
+
+def offline_negative_stock_items(doc) -> list[dict]:
+	"""List items whose projected warehouse stock is negative after this sale."""
+	seen = set()
+	items = []
+	for row in doc.get("items") or []:
+		warehouse = row.get("warehouse") or doc.get("set_warehouse")
+		if not warehouse:
+			continue
+		key = (row.item_code, warehouse)
+		if key in seen:
+			continue
+		seen.add(key)
+		bin_qty = flt(
+			frappe.db.get_value(
+				"Bin", {"item_code": row.item_code, "warehouse": warehouse}, "actual_qty"
+			)
+		)
+		projected = bin_qty - _unconsolidated_pos_qty(doc, row.item_code, warehouse)
+		if projected < 0:
+			items.append(
+				{
+					"item_code": row.item_code,
+					"warehouse": warehouse,
+					"actual_qty": flt(projected),
+				}
+			)
+	return items
 
 
 def _apply_write_off_for_difference(doc, profile):
@@ -144,6 +265,7 @@ def build_invoice(
 		frappe.throw(_("POS Outbox entry has no invoice payload"))
 
 	profile = frappe.get_doc("POS Profile", entry.get("pos_profile"))
+	offline = entry.get("mode") == "offline"
 	if posting_now:
 		posting_at = now_datetime()
 	else:
@@ -168,10 +290,11 @@ def build_invoice(
 
 	# Offline snapshots were priced from the till copy; pricing rules are not
 	# re-applied unless the till attached them. Online entries always re-price.
-	if entry.get("mode") == "offline" and not any(
-		item.get("pricing_rules") for item in payload.get("items") or []
-	):
+	if offline and not any(item.get("pricing_rules") for item in payload.get("items") or []):
 		doc.ignore_pricing_rule = 1
+
+	if offline:
+		_validate_offline_payments(doc, profile)
 
 	_validate_price_limits(doc, profile, payload.get("items") or [])
 
@@ -182,7 +305,10 @@ def build_invoice(
 	if doc.owner != invoice_owner:
 		doc.db_set("owner", invoice_owner, update_modified=False)
 
-	if accept_till_figures:
+	if offline:
+		_validate_payments_match_total(doc, CASH_ROUNDING_TOLERANCE)
+		_apply_write_off_for_difference(doc, profile)
+	elif accept_till_figures:
 		_apply_write_off_for_difference(doc, profile)
 	else:
 		_validate_payments_match_total(doc)

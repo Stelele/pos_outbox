@@ -15,7 +15,16 @@ MAX_ATTEMPTS = 10
 LOCK_ERRNOS = {1205, 3572}
 
 _ENTRY_TABLE = "`tabPOS Outbox Entry`"
-_UPDATEABLE_FIELDS = ("status", "pos_invoice", "message", "attempts", "warning", "voids", "outcome_delivered")
+_UPDATEABLE_FIELDS = (
+	"status",
+	"pos_invoice",
+	"message",
+	"attempts",
+	"warning",
+	"voids",
+	"outcome_delivered",
+	"reprint_count",
+)
 
 
 def _result(uuid, status, invoice=None, doc=None, message=None):
@@ -91,9 +100,9 @@ def _insert_processing(entry, user):
 		(`name`, `creation`, `modified`, `modified_by`, `owner`, `docstatus`, `idx`,
 		 `device`, `seq`, `till_receipt_no`, `user`, `opening_entry`, `pos_profile`,
 		 `schema_version`, `payload_hash`, `payload`, `mode`, `sale_time`,
-		 `status`, `attempts`, `outcome_delivered`)
+		 `status`, `attempts`, `outcome_delivered`, `reprint_count`)
 		values (%s, %s, %s, %s, %s, 0, 0, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-		        'processing', 0, 1)""",
+		        'processing', 0, 1, %s)""",
 		(
 			entry.get("uuid"),
 			now,
@@ -111,6 +120,7 @@ def _insert_processing(entry, user):
 			payload_json,
 			entry.get("mode") or "online",
 			entry.get("sale_time"),
+			cint(entry.get("reprint_count")),
 		),
 	)
 
@@ -215,10 +225,14 @@ def _validate_entry(entry, device, row):
 def _mark_accepted(entry, device, invoice=None, **extra_fields):
 	uuid = entry.get("uuid")
 	seq = cint(entry.get("seq"))
+	stored_reprints = cint(
+		frappe.db.get_value("POS Outbox Entry", uuid, "reprint_count")
+	)
 	fields = {
 		"status": "accepted",
 		"pos_invoice": invoice.name if invoice else None,
 		"message": None,
+		"reprint_count": max(stored_reprints, cint(entry.get("reprint_count"))),
 		**extra_fields,
 	}
 	_update_entry(uuid, **fields)
@@ -523,6 +537,42 @@ def _handle_permanent(entry, device, exc, interactive, uuid):
 	return _result(uuid, "held", message=message)
 
 
+def _record_offline_warnings(entry, device, invoice, uuid) -> None:
+	profile = frappe.get_cached_doc("POS Profile", entry.get("pos_profile"))
+	mismatches = build.offline_price_mismatches(invoice, profile)
+	if mismatches:
+		total = sum(flt(item.get("amount")) for item in mismatches)
+		warnings.raise_warning(
+			"price_mismatch",
+			message=f"Offline sale {entry.get('till_receipt_no')} differs from the price list",
+			what_to_do="Review the price difference; the sale was kept as charged.",
+			pos_profile=entry.get("pos_profile"),
+			device=device.name,
+			cashier=entry.get("user"),
+			amount=total,
+			till_receipt_no=entry.get("till_receipt_no"),
+			pos_invoice=invoice.name,
+			outbox_entry=uuid,
+			details={"items": mismatches, "total": total},
+			dedupe_key=f"price_mismatch:{uuid}",
+		)
+	negative_items = build.offline_negative_stock_items(invoice)
+	if negative_items:
+		warnings.raise_warning(
+			"negative_stock",
+			message=f"Offline sale {entry.get('till_receipt_no')} left stock negative",
+			what_to_do="Check stock for the items listed; adjust if needed.",
+			pos_profile=entry.get("pos_profile"),
+			device=device.name,
+			cashier=entry.get("user"),
+			till_receipt_no=entry.get("till_receipt_no"),
+			pos_invoice=invoice.name,
+			outbox_entry=uuid,
+			details={"items": negative_items},
+			dedupe_key=f"negative_stock:{uuid}",
+		)
+
+
 def ingest_one(entry: dict, device, interactive: bool, accept_till_figures: bool = False) -> dict:
 	"""Ingest a single outbox entry, committing it in its own transaction."""
 	uuid = entry.get("uuid")
@@ -601,6 +651,13 @@ def ingest_one(entry: dict, device, interactive: bool, accept_till_figures: bool
 		return _handle_duplicate_payload(entry, row, device, uuid)
 
 	if row.get("status") in FINAL_STATUSES:
+		if row.get("status") == "accepted":
+			stored_reprints = cint(row.get("reprint_count"))
+			incoming_reprints = cint(entry.get("reprint_count"))
+			if incoming_reprints > stored_reprints:
+				_update_entry(uuid, reprint_count=incoming_reprints)
+				frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
+				return _stored_outcome(dict(row, reprint_count=incoming_reprints))
 		frappe.db.rollback()
 		return _stored_outcome(row)
 
@@ -622,9 +679,13 @@ def ingest_one(entry: dict, device, interactive: bool, accept_till_figures: bool
 			return _result(uuid, "accepted")
 
 		_validate_entry(entry, device, row)
+		if entry.get("mode") == "offline":
+			build.validate_offline_window(entry)
 		invoice = build.build_invoice(entry, accept_till_figures=accept_till_figures)
 		invoice.submit()
 		_mark_accepted(entry, device, invoice)
+		if entry.get("mode") == "offline":
+			_record_offline_warnings(entry, device, invoice, uuid)
 		doc = invoice.as_dict()
 		invoice_name = invoice.name
 		frappe.db.commit()
