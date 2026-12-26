@@ -173,7 +173,7 @@ export function buildReceipt(doc, user = null) {
 		rounding_adjustment: numberOr(doc.rounding_adjustment),
 		payments,
 		paid_total,
-		change: Math.max(0, paid_total - rounded_total),
+		change: Math.max(0, paid_total - grand_total),
 	};
 }
 

@@ -134,6 +134,43 @@ describe("Sender", () => {
 		expect(health.state).toBe("online");
 	});
 
+	it("wires reprint_count and omits client-only fields", async () => {
+		const outbox = await freshOutbox();
+		const entry = await outbox.commitSale(
+			sale(10, { mode: "offline", receipt: { customer: "X", items: [] } })
+		);
+		await outbox.incrementReprint(entry.uuid);
+		await outbox.incrementReprint(entry.uuid);
+		const calls = [];
+		const post = vi.fn(async (method, args) => {
+			calls.push({ method, args });
+			return acceptedAll(args.entries);
+		});
+		const sender = new Sender({
+			outbox,
+			post,
+			health: new Health({ now: () => 0 }),
+			lock: createFakeLocks(),
+			now: () => 0,
+			sleep: async () => {},
+		});
+		await sender.flushNow();
+
+		const wire = calls[0].args.entries[0];
+		expect(wire.reprint_count).toBe(2);
+		expect(wire).not.toHaveProperty("receipt");
+		expect(wire).not.toHaveProperty("created_at");
+		expect(wire).toMatchObject({
+			uuid: entry.uuid,
+			device: "dev-1",
+			seq: 1,
+			till_receipt_no: "T1-000001",
+			kind: "sale",
+			mode: "offline",
+			schema_version: 1,
+		});
+	});
+
 	it("stops and keeps entries on 401", async () => {
 		const outbox = await freshOutbox();
 		await seedSales(outbox, 2);

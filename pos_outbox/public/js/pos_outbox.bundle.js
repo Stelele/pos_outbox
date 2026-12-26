@@ -20,6 +20,11 @@ import { classifyFailure } from "./pos_outbox/classify.js";
 import { OfflineClock } from "./pos_outbox/offline_clock.js";
 import { loadTillCopy, refreshTillCopy } from "./pos_outbox/till_copy.js";
 import { createOfflineResponder } from "./pos_outbox/offline_responder.js";
+import {
+	installReprintButton,
+	printTillReceipt,
+	renderTillReceipt,
+} from "./pos_outbox/till_receipt.js";
 
 const BUILD = "0.0.1";
 const DEVICE_STORAGE_KEY = "pos_outbox.device_uuid";
@@ -378,6 +383,10 @@ function initPosOutbox() {
 					return null;
 				}
 			},
+		});
+		const reprintButton = installReprintButton({
+			outbox,
+			getCopy: () => runtime.tillCopy,
 		});
 
 		function tillCopyRpc(method, args) {
@@ -991,7 +1000,7 @@ function initPosOutbox() {
 			isOfflineSale: () => offlineSellingAvailable() && health.state !== "online",
 			offlineClock: clock,
 			tillCopy: () => runtime.tillCopy,
-			printTillReceipt: null,
+			printTillReceipt: (entry, copy) => printTillReceipt(renderTillReceipt(entry, copy)),
 			onOfflineSaleCommitted: async (entry) => {
 				try {
 					await outbox.setMeta("last_receipt", {
@@ -1002,6 +1011,7 @@ function initPosOutbox() {
 					console.error("[pos_outbox] could not store last receipt marker", error);
 				}
 				await persistClock();
+				await reprintButton?.refresh?.();
 				await chip.refresh();
 			},
 			get waiting() {
@@ -1016,6 +1026,7 @@ function initPosOutbox() {
 				if (authRetryTimer) clearInterval(authRetryTimer);
 				clearInterval(clockWatchTimer);
 				clearInterval(copyRefreshTimer);
+				reprintButton?.destroy?.();
 				sender.stop();
 			},
 		};

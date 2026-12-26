@@ -91,8 +91,8 @@ function makeHarness(options = {}) {
 		taxes: [{ description: "VAT", tax_amount: 2 }],
 		total: 20,
 		grand_total: 22,
-		rounded_total: 22,
-		rounding_adjustment: 0,
+		rounded_total: 21,
+		rounding_adjustment: -1,
 	};
 	const frm = {
 		doc,
@@ -248,8 +248,8 @@ describe("pos_hooks offline completion flow", () => {
 			taxes: [{ description: "VAT", tax_amount: 2 }],
 			total: 20,
 			grand_total: 22,
-			rounded_total: 22,
-			rounding_adjustment: 0,
+			rounded_total: 21,
+			rounding_adjustment: -1,
 			payments: [{ mode_of_payment: "Cash", amount: 30 }],
 			paid_total: 30,
 			change: 8,

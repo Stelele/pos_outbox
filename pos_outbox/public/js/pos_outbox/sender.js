@@ -63,6 +63,7 @@ function wireEntry(entry) {
 		mode: entry.mode,
 		sale_time: entry.sale_time,
 		kind: entry.kind,
+		reprint_count: Number(entry.reprint_count) || 0,
 	};
 }
 

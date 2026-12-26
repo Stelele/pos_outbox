@@ -89,6 +89,20 @@ describe("Outbox store", () => {
 		expect("receipt" in online).toBe(false);
 	});
 
+	it("incrementReprint increments and persists across reload", async () => {
+		const { outbox, name } = await freshOutbox();
+		const entry = await outbox.commitSale(sale({ mode: "offline", receipt: { a: 1 } }));
+		expect(entry.reprint_count).toBeUndefined();
+		expect(await outbox.incrementReprint(entry.uuid)).toBe(1);
+		expect(await outbox.incrementReprint(entry.uuid)).toBe(2);
+		expect((await outbox.getEntry(entry.uuid)).reprint_count).toBe(2);
+
+		const other = await openOutbox(name);
+		openHandles.push(other);
+		expect((await other.getEntry(entry.uuid)).reprint_count).toBe(2);
+		await expect(outbox.incrementReprint("missing-uuid")).rejects.toThrow();
+	});
+
 	it("commitSale stores the canonical payload hash matching Python", async () => {
 		const { outbox } = await freshOutbox();
 		const payload = { a: 1, b: [{ x: 1.5, y: "z" }] };

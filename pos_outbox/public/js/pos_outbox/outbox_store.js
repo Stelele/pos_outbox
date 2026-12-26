@@ -356,6 +356,33 @@ export class Outbox {
 		});
 	}
 
+	async incrementReprint(uuid) {
+		if (!uuid) throw new Error("outbox_entry_not_found");
+		return await runTransaction(
+			this._db,
+			["entries"],
+			"readwrite",
+			{ durability: "strict" },
+			(tx, setResult, fail) => {
+				const store = tx.objectStore("entries");
+				const request = store.get(uuid);
+				request.onerror = () => fail(request.error);
+				request.onsuccess = () => {
+					try {
+						const entry = request.result;
+						if (!entry) throw new Error("outbox_entry_not_found");
+						const count = (Number(entry.reprint_count) || 0) + 1;
+						entry.reprint_count = count;
+						store.put(entry);
+						setResult(count);
+					} catch (err) {
+						fail(err);
+					}
+				};
+			}
+		);
+	}
+
 	async getEntry(uuid) {
 		const entry = await runTransaction(
 			this._db,
