@@ -119,7 +119,7 @@ def _insert_processing(entry, user):
 			entry.get("payload_hash"),
 			payload_json,
 			entry.get("mode") or "online",
-			entry.get("sale_time"),
+			build.localize_sale_time(entry.get("sale_time")),
 			cint(entry.get("reprint_count")),
 		),
 	)

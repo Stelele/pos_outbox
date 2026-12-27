@@ -7,7 +7,14 @@ from datetime import timedelta
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt, get_datetime, now, now_datetime
+from frappe.utils import (
+	cint,
+	convert_utc_to_system_timezone,
+	flt,
+	get_datetime,
+	now,
+	now_datetime,
+)
 
 from pos_outbox import settings as outbox_settings
 from pos_outbox import warnings
@@ -304,6 +311,11 @@ def heartbeat(
 	highest_seq_created = cint(highest_seq_created)
 	persisted = cint(persisted)
 	oldest_waiting = oldest_waiting or None
+	if oldest_waiting:
+		parsed_oldest = get_datetime(oldest_waiting)
+		if parsed_oldest.tzinfo is not None:
+			parsed_oldest = convert_utc_to_system_timezone(parsed_oldest).replace(tzinfo=None)
+		oldest_waiting = parsed_oldest
 
 	stored_seq = cint(device_doc.highest_seq_created)
 	if highest_seq_created < stored_seq:

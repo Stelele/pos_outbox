@@ -312,6 +312,29 @@ describe("pos_hooks offline completion flow", () => {
 		expect(harness.doc).toEqual(before);
 	});
 
+	it("does not treat the POS use_serial_batch_fields default as a serial row", async () => {
+		const harness = makeHarness();
+		harness.doc.items[0].use_serial_batch_fields = 1;
+		harness.doc.items[0].has_batch_no = 0;
+		harness.doc.items[0].has_serial_no = 0;
+
+		await harness.ctrl.payment.events.submit_invoice();
+
+		expect(harness.outbox.commitSale).toHaveBeenCalledTimes(1);
+		expect(harness.frappe.msg_dialog.hide).toHaveBeenCalled();
+	});
+
+	it("blocks a batch/serial item that carries the POS default flag", async () => {
+		const harness = makeHarness();
+		harness.doc.items[0].use_serial_batch_fields = 1;
+		harness.doc.items[0].has_batch_no = 1;
+
+		await harness.ctrl.payment.events.submit_invoice();
+
+		expect(blockedMessage(harness)).toContain(MSG.SERIAL_BATCH_OFFLINE);
+		expect(harness.outbox.commitSale).not.toHaveBeenCalled();
+	});
+
 	it("blocks a new customer that is not in the till copy", async () => {
 		const harness = makeHarness();
 		harness.doc.customer = "NEW-CUST-99";

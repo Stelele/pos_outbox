@@ -557,7 +557,7 @@ describe("installTransport", () => {
 		});
 
 		await expect(Promise.resolve(promise)).resolves.toEqual({
-			items: [{ item_code: "ITEM-1" }],
+			message: { items: [{ item_code: "ITEM-1" }] },
 		});
 		expect(calls).toHaveLength(0);
 		expect(responder.handles).toHaveBeenCalledWith(
@@ -568,7 +568,9 @@ describe("installTransport", () => {
 		);
 		expect(responder.respond).toHaveBeenCalledTimes(1);
 		expect(callback).toHaveBeenCalledTimes(1);
-		expect(callback.mock.calls[0][0]).toEqual({ items: [{ item_code: "ITEM-1" }] });
+		expect(callback.mock.calls[0][0]).toEqual({
+			message: { items: [{ item_code: "ITEM-1" }] },
+		});
 		expect(error).not.toHaveBeenCalled();
 		expect(always).toHaveBeenCalledTimes(1);
 		expect(records).toEqual([]);
@@ -668,13 +670,17 @@ describe("installTransport", () => {
 
 		calls[3].fail({ status: 0, responseText: "" });
 		await expect(Promise.resolve(promise)).resolves.toEqual({
-			price_list_rate: 10,
-			rate: 10,
-			provisional: true,
+			message: {
+				price_list_rate: 10,
+				rate: 10,
+				provisional: true,
+			},
 		});
 		expect(responder.respond).toHaveBeenCalledTimes(1);
 		expect(callback).toHaveBeenCalledTimes(1);
-		expect(callback.mock.calls[0][0]).toMatchObject({ provisional: true });
+		expect(callback.mock.calls[0][0]).toMatchObject({
+			message: { provisional: true },
+		});
 		expect(error).not.toHaveBeenCalled();
 		expect(always).toHaveBeenCalledTimes(1);
 		expect(records).toEqual(["connectivity", "connectivity", "connectivity", "connectivity"]);

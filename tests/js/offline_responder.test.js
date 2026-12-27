@@ -97,6 +97,16 @@ function makeCopy(overrides = {}) {
 				},
 			],
 			apply_discount_on: "Grand Total",
+			payments: [
+				{
+					default: 1,
+					mode_of_payment: "Cash",
+					amount: 0,
+					account: "Cash - TC",
+					type: "Cash",
+					doctype: "Sales Invoice Payment",
+				},
+			],
 			update_stock: 1,
 			set_warehouse: WAREHOUSE,
 			response: {
@@ -163,6 +173,7 @@ describe("offline_responder", () => {
 				},
 				{ method: "erpnext.selling.page.point_of_sale.point_of_sale.get_items" },
 				{ method: "erpnext.stock.utils.scan_barcode" },
+				{ method: "frappe.client.validate_link_and_fetch" },
 				{ method: "erpnext.accounts.party.get_party_details" },
 				{ method: "erpnext.selling.page.point_of_sale.point_of_sale.get_party_details" },
 				{
@@ -201,6 +212,19 @@ describe("offline_responder", () => {
 				price_list_rate: 10,
 				currency: "USD",
 			});
+		});
+
+		it("treats All Item Groups as no group filter", async () => {
+			const copy = makeCopy({
+				profile: { ...makeCopy().profile, item_groups: [] },
+			});
+			const { responder } = makeResponder({ copy });
+			const result = await responder.respond(
+				getItemsCall({ item_group: "All Item Groups", search_term: "tea" })
+			);
+			expect(result.items.map((row) => row.item_code)).toEqual(["ITEM-1"]);
+			const all = await responder.respond(getItemsCall({ item_group: "All Item Groups", search_term: "" }));
+			expect(all.items.map((row) => row.item_code)).toEqual(["ITEM-1", "ITEM-2"]);
 		});
 
 		it("filters by search term across code, name and barcode, and paginates", async () => {
@@ -270,6 +294,7 @@ describe("offline_responder", () => {
 				opts: { doc },
 			});
 
+			expect(result.docs[0]).toBe(doc);
 			expect(result.message).toMatchObject({
 				item_name: "Tea",
 				description: "Tea bags",
@@ -352,7 +377,19 @@ describe("offline_responder", () => {
 			expect(doc.selling_price_list).toBe("Standard Selling");
 			expect(doc.update_stock).toBe(1);
 			expect(doc.set_warehouse).toBe(WAREHOUSE);
-			expect(doc.taxes).toEqual(copy.template.taxes);
+			expect(doc.taxes[0]).toMatchObject(copy.template.taxes[0]);
+			expect(doc.taxes[0].name).toMatch(/^new-taxes-/);
+			expect(doc.payments).toHaveLength(1);
+			expect(doc.payments[0]).toMatchObject({
+				doctype: "Sales Invoice Payment",
+				parent: doc.name,
+				parentfield: "payments",
+				parenttype: "POS Invoice",
+				idx: 1,
+				mode_of_payment: "Cash",
+				amount: 0,
+			});
+			expect(doc.payments[0].name).toMatch(/^new-sales-invoice-payment-/);
 			expect(doc.response).toBeUndefined();
 			expect(result.message).toEqual(copy.template.response);
 			expect(result.docs).toHaveLength(1);
@@ -437,7 +474,7 @@ describe("offline_responder", () => {
 				discount_percentage: 0,
 				discount_amount: 0,
 			});
-			expect(result.items).toEqual(result.children);
+			expect(result.items).toBeUndefined();
 		});
 	});
 
@@ -464,6 +501,24 @@ describe("offline_responder", () => {
 				opts: {},
 			});
 			expect(result).toEqual(itemDetails);
+		});
+	});
+
+	describe("validate_link_and_fetch", () => {
+		it("accepts link values from the till copy so a new invoice can reset offline", async () => {
+			const { responder } = makeResponder();
+			const result = await responder.respond({
+				method: "frappe.client.validate_link_and_fetch",
+				docMethod: null,
+				args: {
+					txt: "Retail USD",
+					docname: "Retail USD",
+					doctype: "Price List",
+					fields_to_fetch: [],
+				},
+				opts: {},
+			});
+			expect(result).toEqual({ name: "Retail USD" });
 		});
 	});
 

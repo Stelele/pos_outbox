@@ -21,6 +21,7 @@ const ALLOWED_METHODS = new Set([
 	"erpnext.accounts.party.get_party_details",
 	"erpnext.selling.page.point_of_sale.point_of_sale.get_party_details",
 	"erpnext.accounts.doctype.pos_invoice.pos_invoice.get_stock_availability",
+	"frappe.client.validate_link_and_fetch",
 ]);
 
 const DOC_METHODS = new Set(["set_missing_values", "process_item_selection"]);
@@ -36,6 +37,39 @@ const PARTY_METHODS = new Set([
 	"erpnext.accounts.party.get_party_details",
 	"erpnext.selling.page.point_of_sale.point_of_sale.get_party_details",
 ]);
+
+let localRowSequence = 0;
+
+function prepareTableRows(doc, fieldname, rows) {
+	const frappe = globalThis.frappe;
+	let childDoctype = null;
+	try {
+		childDoctype = frappe?.meta?.get_docfield?.(doc.doctype, fieldname)?.options || null;
+	} catch {
+		childDoctype = null;
+	}
+	return rows.map((raw, index) => {
+		const row = clone(raw);
+		if (!row.doctype && childDoctype) row.doctype = childDoctype;
+		row.parent = doc.name;
+		row.parentfield = fieldname;
+		row.parenttype = doc.doctype;
+		row.idx = index + 1;
+		if (!row.name) {
+			localRowSequence += 1;
+			const slug = String(row.doctype || fieldname)
+				.toLowerCase()
+				.replace(/[^a-z0-9]+/g, "-");
+			row.name = `new-${slug}-${Date.now().toString(36)}${localRowSequence}`;
+		}
+		try {
+			frappe?.model?.add_to_locals?.(row);
+		} catch {
+			// Local registration is best effort; names still keep row edits working.
+		}
+		return row;
+	});
+}
 
 function clone(value) {
 	if (value === undefined) return undefined;
@@ -243,7 +277,11 @@ export function createOfflineResponder({ tillCopy, outbox, getProfile } = {}) {
 		const allowedGroups = new Set(copy.profile?.item_groups || []);
 		const itemGroups = new Set((copy.items || []).map((item) => item.item_group));
 		const groupFilter =
-			args.item_group && itemGroups.has(args.item_group) ? args.item_group : null;
+			args.item_group &&
+			args.item_group !== "All Item Groups" &&
+			itemGroups.has(args.item_group)
+				? args.item_group
+				: null;
 		const term = String(args.search_term || "").trim().toLowerCase();
 
 		let items = (copy.items || []).filter((item) => {
@@ -335,7 +373,7 @@ export function createOfflineResponder({ tillCopy, outbox, getProfile } = {}) {
 			"currency",
 		];
 		for (const field of fields) row[field] = detail[field];
-		return { message: row };
+		return { docs: [doc], message: row };
 	}
 
 	function setMissingValues(call) {
@@ -347,7 +385,15 @@ export function createOfflineResponder({ tillCopy, outbox, getProfile } = {}) {
 		const template = copy.template || {};
 		for (const [key, value] of Object.entries(template)) {
 			if (key === "response") continue;
-			doc[key] = clone(value);
+			if (
+				(key === "payments" || key === "taxes") &&
+				Array.isArray(value) &&
+				value.every((row) => row && typeof row === "object")
+			) {
+				doc[key] = prepareTableRows(doc, key, value);
+			} else {
+				doc[key] = clone(value);
+			}
 		}
 		return {
 			docs: [doc],
@@ -418,7 +464,6 @@ export function createOfflineResponder({ tillCopy, outbox, getProfile } = {}) {
 				currency: profile.currency || null,
 			},
 			children,
-			items: children,
 		};
 	}
 
@@ -432,6 +477,12 @@ export function createOfflineResponder({ tillCopy, outbox, getProfile } = {}) {
 		const args = call?.args || {};
 		const itemDetails = parseMaybeJson(args.item_details);
 		return itemDetails && typeof itemDetails === "object" ? itemDetails : {};
+	}
+
+	function validateLinkAndFetch(call) {
+		const args = call?.args || {};
+		const value = args.docname ?? args.txt ?? "";
+		return { name: value ? String(value) : "" };
 	}
 
 	function getPartyDetails(call) {
@@ -489,6 +540,9 @@ export function createOfflineResponder({ tillCopy, outbox, getProfile } = {}) {
 		}
 		if (method === "erpnext.selling.page.point_of_sale.point_of_sale.get_items") {
 			return getItems(call);
+		}
+		if (method === "frappe.client.validate_link_and_fetch") {
+			return validateLinkAndFetch(call);
 		}
 		if (BARCODE_METHODS.has(method)) return barcodeLookup(call);
 		if (method === "erpnext.stock.get_item_details.get_item_details") {

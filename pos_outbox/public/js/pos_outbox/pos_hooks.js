@@ -600,8 +600,8 @@ export function installPosHooks(proto, deps = {}) {
 			if (
 				row.serial_no ||
 				row.batch_no ||
-				row.use_serial_batch_fields ||
-				row.serial_and_batch_bundle
+				row.serial_and_batch_bundle ||
+				(row.use_serial_batch_fields && (row.has_batch_no || row.has_serial_no))
 			) {
 				return MSG.SERIAL_BATCH_OFFLINE;
 			}

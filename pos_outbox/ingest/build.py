@@ -6,7 +6,14 @@ import frappe
 from erpnext.stock.get_item_details import get_price_list_rate_for
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import cint, flt, get_datetime, getdate, now_datetime
+from frappe.utils import (
+	cint,
+	convert_utc_to_system_timezone,
+	flt,
+	get_datetime,
+	getdate,
+	now_datetime,
+)
 
 from pos_outbox import settings as outbox_settings
 
@@ -25,9 +32,17 @@ class PriceChangeNotAllowed(frappe.ValidationError):
 		self.undercharge = flt(undercharge)
 
 
+def localize_sale_time(value) -> datetime:
+	"""Convert an ISO timestamp with offset to site time, as a naive datetime."""
+	when = get_datetime(value)
+	if when is not None and when.tzinfo is not None:
+		when = convert_utc_to_system_timezone(when).replace(tzinfo=None)
+	return when
+
+
 def clamp_sale_time(sale_time: str, opening_entry=None) -> datetime:
 	"""Clamp a till sale time between the opening start and server now."""
-	when = get_datetime(sale_time)
+	when = localize_sale_time(sale_time)
 	now = now_datetime()
 	if when > now:
 		when = now
@@ -144,7 +159,7 @@ def _validate_offline_payments(doc, profile) -> None:
 
 def validate_offline_window(entry: dict) -> None:
 	"""Reject offline sales after the session's day boundary or offline time limit."""
-	sale_time = get_datetime(entry.get("sale_time"))
+	sale_time = localize_sale_time(entry.get("sale_time"))
 	opening_entry = entry.get("opening_entry")
 	day_end = outbox_settings.day_end_for(opening_entry)
 	if sale_time >= day_end:
@@ -283,7 +298,7 @@ def build_invoice(
 	doc.pos_outbox_id = entry.get("uuid")
 	doc.till_receipt_no = entry.get("till_receipt_no")
 	doc.offline_sale = 1 if entry.get("mode") == "offline" else 0
-	doc.till_sale_time = entry.get("sale_time")
+	doc.till_sale_time = localize_sale_time(entry.get("sale_time"))
 	doc.late_sale = 1 if late_sale else 0
 	doc.owner = invoice_owner
 	doc.flags.ignore_permissions = True

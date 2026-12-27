@@ -3,7 +3,13 @@ import uuid
 from datetime import datetime, time, timedelta
 
 import frappe
-from frappe.utils import add_to_date, get_datetime, getdate, now_datetime
+from frappe.utils import (
+	add_to_date,
+	convert_utc_to_system_timezone,
+	get_datetime,
+	getdate,
+	now_datetime,
+)
 
 from pos_outbox import settings as outbox_settings
 from pos_outbox import tasks
@@ -267,7 +273,7 @@ class TestDevice(OutboxFixtureBed):
 		self.assertEqual(device_row.build, "build-1")
 		self.assertEqual(device_row.persisted, 1)
 
-		oldest = "2026-12-19 10:00:00"
+		oldest = "2026-12-19T10:00:00.000Z"
 		second = self._heartbeat(
 			registration,
 			opening_entry,
@@ -303,7 +309,10 @@ class TestDevice(OutboxFixtureBed):
 		self.assertEqual(session.waiting_amount, 250.5)
 		self.assertEqual(session.highest_seq_created, 5)
 		self.assertEqual(session.highest_seq_accepted, 0)
-		self.assertEqual(get_datetime(session.oldest_waiting), get_datetime(oldest))
+		self.assertEqual(
+			session.oldest_waiting,
+			convert_utc_to_system_timezone(get_datetime(oldest)).replace(tzinfo=None),
+		)
 
 		device_row = frappe.db.get_value(
 			"POS Till Device",

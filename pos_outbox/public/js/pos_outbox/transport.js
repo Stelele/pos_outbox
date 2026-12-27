@@ -542,9 +542,23 @@ export function installTransport({
 				.then(() => offlineResponder.respond(responderCall))
 				.then((result) => {
 					if (callDone || cancelled) return;
-					let data = result;
-					if (provisional && data && typeof data === "object" && !Array.isArray(data)) {
-						data = { ...data, provisional: true };
+					let data;
+					if (responderCall.method === "run_doc_method") {
+						data = result;
+						if (provisional && data && typeof data === "object" && !Array.isArray(data)) {
+							data = { ...data, provisional: true };
+						}
+					} else {
+						let message = result;
+						if (
+							provisional &&
+							message &&
+							typeof message === "object" &&
+							!Array.isArray(message)
+						) {
+							message = { ...message, provisional: true };
+						}
+						data = { message };
 					}
 					settleSuccess(data, JSON.stringify(data ?? {}), {
 						record: false,

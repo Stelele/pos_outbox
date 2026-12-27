@@ -187,6 +187,13 @@ def _build_template(profile) -> dict:
 
 	return {
 		"company": pick("company", profile.company),
+		"pos_profile": profile.name,
+		"debit_to": pick("debit_to"),
+		"party_account_currency": pick("party_account_currency"),
+		"cost_center": pick("cost_center", profile.get("cost_center")),
+		"account_for_change_amount": pick(
+			"account_for_change_amount", profile.get("account_for_change_amount")
+		),
 		"currency": currency,
 		"conversion_rate": flt(pick("conversion_rate")) or 1.0,
 		"selling_price_list": pick("selling_price_list"),
@@ -194,6 +201,10 @@ def _build_template(profile) -> dict:
 		"plc_conversion_rate": flt(pick("plc_conversion_rate")) or 1.0,
 		"taxes_and_charges": pick("taxes_and_charges", profile.get("taxes_and_charges")),
 		"taxes": taxes,
+		"payments": [
+			{**_row_dict(row), "doctype": "Sales Invoice Payment"}
+			for row in doc.get("payments") or []
+		],
 		"apply_discount_on": pick("apply_discount_on", "Grand Total"),
 		"update_stock": cint(pick("update_stock", profile.get("update_stock") or 0)),
 		"set_warehouse": pick("set_warehouse", profile.get("warehouse")),
@@ -474,9 +485,18 @@ def _items_payload(profile, item_groups, configured_groups) -> list[dict]:
 	profile_currency = profile.get("currency") or frappe.db.get_value(
 		"Company", profile.company, "default_currency"
 	)
-	profile_income = profile.get("income_account")
-	profile_expense = profile.get("expense_account")
-	profile_cost_center = profile.get("cost_center")
+	company_defaults = (
+		frappe.db.get_value(
+			"Company",
+			profile.company,
+			["default_income_account", "default_expense_account", "cost_center"],
+			as_dict=True,
+		)
+		or {}
+	)
+	profile_income = profile.get("income_account") or company_defaults.get("default_income_account")
+	profile_expense = profile.get("expense_account") or company_defaults.get("default_expense_account")
+	profile_cost_center = profile.get("cost_center") or company_defaults.get("cost_center")
 	tax_category = profile.get("tax_category")
 
 	payload = []

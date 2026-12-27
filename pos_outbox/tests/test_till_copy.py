@@ -195,6 +195,11 @@ class TestTillCopy(OutboxFixtureBed):
 		):
 			self.assertIn(key, template)
 		self.assertEqual(template["company"], COMPANY)
+		self.assertEqual(template["pos_profile"], self.profile.name)
+		self.assertEqual(template["debit_to"], "Debtors - _TC")
+		self.assertEqual(template["party_account_currency"], self.profile.currency)
+		self.assertEqual(template["cost_center"], self.profile.get("cost_center"))
+		self.assertEqual(template["account_for_change_amount"], "Cash - _TC")
 		self.assertEqual(template["selling_price_list"], "Standard Selling")
 		response = template["response"]
 		for key in (
@@ -210,6 +215,14 @@ class TestTillCopy(OutboxFixtureBed):
 
 		self.assertIsInstance(copy["taxes"], list)
 		self.assertEqual(copy["taxes"], template["taxes"])
+		self.assertIsInstance(template["payments"], list)
+		self.assertEqual(
+			[
+				(row["mode_of_payment"], row["account"], row["type"])
+				for row in template["payments"]
+			],
+			[("Cash", "Cash - _TC", "Cash")],
+		)
 
 		company = copy["company"]
 		for key in ("name", "company_name", "address", "phone", "email", "logo", "footer"):
@@ -240,6 +253,27 @@ class TestTillCopy(OutboxFixtureBed):
 			"currency",
 		):
 			self.assertIn(key, item)
+		company_defaults = frappe.db.get_value(
+			"Company",
+			COMPANY,
+			["default_income_account", "default_expense_account", "cost_center"],
+			as_dict=True,
+		) or {}
+		self.assertTrue(item["income_account"])
+		self.assertTrue(item["expense_account"])
+		self.assertTrue(item["cost_center"])
+		self.assertEqual(
+			item["income_account"],
+			self.profile.get("income_account") or company_defaults.get("default_income_account"),
+		)
+		self.assertEqual(
+			item["expense_account"],
+			self.profile.get("expense_account") or company_defaults.get("default_expense_account"),
+		)
+		self.assertEqual(
+			item["cost_center"],
+			self.profile.get("cost_center") or company_defaults.get("cost_center"),
+		)
 
 		customers = copy["customers"]
 		customer_names = [row["name"] for row in customers]
