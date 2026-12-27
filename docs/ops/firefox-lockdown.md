@@ -58,7 +58,9 @@ Kiosk mode is optional; the policy alone locks down the browser.
 If `navigator.storage.persist()` returns `false` or Firefox shows a permission prompt, accept
 the prompt (grant persistent storage) and check again. If the browser still refuses, record the
 fallback: offline selling stays off on that till until persistent storage is granted; do not
-weaken the `persisted = 1` requirement.
+weaken the `persisted = 1` requirement. The 1b trial result (headless fresh profile: prompt
+pending, `persisted()` false → `offline_slot` 0) is recorded in
+`docs/netlab/FINDINGS.md`.
 
 ## Outbox safety
 

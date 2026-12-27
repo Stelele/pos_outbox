@@ -13,9 +13,9 @@ Everything we read, measured, decided and rejected on the way to this app. Start
 
 ## plans/
 - `2026-12-19-pos-outbox-release-1a.md` — implementation plan for release 1a (14 tasks), shipped.
-- `2026-12-22-pos-outbox-release-1b.md` — implementation plan for release 1b (offline selling, till copy/receipt, time limit, slots, export/import, Firefox lockdown), not executed yet.
+- `2026-12-22-pos-outbox-release-1b.md` — implementation plan for release 1b (offline selling, till copy/receipt, time limit, slots, export/import, Firefox lockdown), shipped.
 - `2026-12-22-pos-outbox-visual-guide.md` — implementation plan for the visual guide, shipped.
-- `HANDOVER.md` — where the work stands after release 1a and how to continue it.
+- `HANDOVER.md` — where the work stands after release 1b and how to continue it.
 
 ## guide/
 - `2026-12-22-pos-outbox-visual-guide.md` — setup walkthrough with screenshots, what the cashier sees, and the videos (a sale on a bad link, the owner view). Media lives in `media/` and `screenshots/`.
