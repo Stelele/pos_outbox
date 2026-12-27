@@ -1,6 +1,6 @@
 import random
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import patch
 
 import frappe
@@ -133,7 +133,7 @@ class TestTillCopy(OutboxFixtureBed):
 		parsed = datetime.fromisoformat(captured.replace("Z", "+00:00"))
 		self.assertEqual(parsed.utcoffset(), timedelta(0))
 		self.assertIsInstance(get_datetime(captured), object)
-		self.assertLess(abs((datetime.now(timezone.utc) - parsed).total_seconds()), 120)
+		self.assertLess(abs((datetime.now(UTC) - parsed).total_seconds()), 120)
 
 		stamp = copy["stamp"]
 		self.assertEqual(stamp, till_copy_stamp())

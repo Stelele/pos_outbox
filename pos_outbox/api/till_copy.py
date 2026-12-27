@@ -1,14 +1,13 @@
 """Server-built till copy and asset stamp for offline selling."""
 
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime, timezone
 from decimal import Decimal
 
 import frappe
-from frappe import _
-from frappe.utils import cint, flt, getdate, today
-
 from erpnext.accounts.doctype.pos_profile.pos_profile import get_item_groups
 from erpnext.selling.page.point_of_sale.point_of_sale import check_pos_profile_access
+from frappe import _
+from frappe.utils import cint, flt, getdate, today
 
 from pos_outbox import __version__
 from pos_outbox import settings as outbox_settings
@@ -20,7 +19,7 @@ CUSTOMER_LIMIT = 5000
 def _captured_at_iso() -> str:
 	"""UTC timestamp with millisecond precision (safe for browser Date.parse)."""
 	return (
-		datetime.now(timezone.utc)
+		datetime.now(UTC)
 		.isoformat(timespec="milliseconds")
 		.replace("+00:00", "Z")
 	)
