@@ -185,7 +185,11 @@ describe("Outbox importAll", () => {
 		const changed = {
 			...doc,
 			entries: [
-				{ ...entry, payload_hash: "different-hash", payload: { ...entry.payload, changed: true } },
+				{
+					...entry,
+					payload_hash: "different-hash",
+					payload: { ...entry.payload, changed: true },
+				},
 			],
 		};
 		const result = await target.importAll(changed);
@@ -203,7 +207,10 @@ describe("Outbox importAll", () => {
 			{ schema_version: 1, entries: {} },
 			{ schema_version: 1 },
 			{ schema_version: 1, entries: [{ uuid: "only-uuid" }] },
-			{ schema_version: 1, entries: [{ uuid: "u", payload_hash: "h", kind: "sale", payload: null }] },
+			{
+				schema_version: 1,
+				entries: [{ uuid: "u", payload_hash: "h", kind: "sale", payload: null }],
+			},
 		];
 		for (const bad of badInputs) {
 			await expect(target.importAll(bad)).rejects.toThrow("invalid_export_file");

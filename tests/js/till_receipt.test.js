@@ -171,7 +171,9 @@ describe("installReprintButton", () => {
 		let meta = null;
 		const outbox = {
 			getMeta: vi.fn(async (key) => (key === "last_receipt" ? meta : null)),
-			incrementReprint: vi.fn(async () => (entry.reprint_count = (entry.reprint_count || 0) + 1)),
+			incrementReprint: vi.fn(
+				async () => (entry.reprint_count = (entry.reprint_count || 0) + 1)
+			),
 			getEntry: vi.fn(async (uuid) => (uuid === entry.uuid ? entry : null)),
 		};
 		const printed = [];

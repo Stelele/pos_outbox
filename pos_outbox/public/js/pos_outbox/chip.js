@@ -62,7 +62,9 @@ export function createChip({
 	function render() {
 		const state = health?.state || "online";
 		const canOffline =
-			typeof offlineSelling === "function" ? Boolean(offlineSelling()) : Boolean(offlineSelling);
+			typeof offlineSelling === "function"
+				? Boolean(offlineSelling())
+				: Boolean(offlineSelling);
 		let offlineStatus = null;
 		if (state !== "online" && canOffline && typeof getOfflineStatus === "function") {
 			try {

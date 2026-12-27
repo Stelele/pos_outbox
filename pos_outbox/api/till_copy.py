@@ -18,11 +18,8 @@ CUSTOMER_LIMIT = 5000
 
 def _captured_at_iso() -> str:
 	"""UTC timestamp with millisecond precision (safe for browser Date.parse)."""
-	return (
-		datetime.now(UTC)
-		.isoformat(timespec="milliseconds")
-		.replace("+00:00", "Z")
-	)
+	return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
 
 _ITEM_PRICE_FIELDS = [
 	"item_code",
@@ -55,9 +52,7 @@ def _require_staff_user() -> None:
 		return
 	user_row = frappe.db.get_value("User", user, ["enabled", "user_type"], as_dict=True)
 	if not user_row or not cint(user_row.enabled) or user_row.user_type != "System User":
-		frappe.throw(
-			_("Only active staff users can fetch the POS till copy."), frappe.PermissionError
-		)
+		frappe.throw(_("Only active staff users can fetch the POS till copy."), frappe.PermissionError)
 
 
 def till_copy_stamp() -> dict:
@@ -102,9 +97,7 @@ def _template_taxes(profile) -> list[dict]:
 
 
 def _first_customer() -> str | None:
-	return frappe.db.get_value(
-		"Customer", {"disabled": 0}, "name", order_by="name asc"
-	)
+	return frappe.db.get_value("Customer", {"disabled": 0}, "name", order_by="name asc")
 
 
 def _apply_set_missing_values(doc, profile) -> dict | None:
@@ -168,8 +161,7 @@ def _build_template(profile) -> dict:
 
 	currency = pick(
 		"currency",
-		profile.get("currency")
-		or frappe.db.get_value("Company", profile.company, "default_currency"),
+		profile.get("currency") or frappe.db.get_value("Company", profile.company, "default_currency"),
 	)
 	price_list_currency = pick("price_list_currency")
 	if not price_list_currency:
@@ -201,8 +193,7 @@ def _build_template(profile) -> dict:
 		"taxes_and_charges": pick("taxes_and_charges", profile.get("taxes_and_charges")),
 		"taxes": taxes,
 		"payments": [
-			{**_row_dict(row), "doctype": "Sales Invoice Payment"}
-			for row in doc.get("payments") or []
+			{**_row_dict(row), "doctype": "Sales Invoice Payment"} for row in doc.get("payments") or []
 		],
 		"apply_discount_on": pick("apply_discount_on", "Grand Total"),
 		"update_stock": cint(pick("update_stock", profile.get("update_stock") or 0)),
@@ -210,22 +201,14 @@ def _build_template(profile) -> dict:
 		"customer": pick("customer"),
 		"tax_category": pick("tax_category", profile.get("tax_category")),
 		"write_off_account": pick("write_off_account", profile.get("write_off_account")),
-		"write_off_cost_center": pick(
-			"write_off_cost_center", profile.get("write_off_cost_center")
-		),
+		"write_off_cost_center": pick("write_off_cost_center", profile.get("write_off_cost_center")),
 		"tc_name": pick("tc_name", profile.get("tc_name")),
 		"terms": pick("terms"),
 		"letter_head": pick("letter_head", profile.get("letter_head")),
-		"select_print_heading": pick(
-			"select_print_heading", profile.get("select_print_heading")
-		),
-		"ignore_pricing_rule": cint(
-			pick("ignore_pricing_rule", profile.get("ignore_pricing_rule") or 0)
-		),
+		"select_print_heading": pick("select_print_heading", profile.get("select_print_heading")),
+		"ignore_pricing_rule": cint(pick("ignore_pricing_rule", profile.get("ignore_pricing_rule") or 0)),
 		"response": {
-			"print_format": response.get("print_format")
-			or profile.get("print_format")
-			or "POS Invoice",
+			"print_format": response.get("print_format") or profile.get("print_format") or "POS Invoice",
 			"utm_source": response.get("utm_source") or profile.get("utm_source"),
 			"utm_campaign": response.get("utm_campaign") or profile.get("utm_campaign"),
 			"utm_medium": response.get("utm_medium") or profile.get("utm_medium"),
@@ -268,10 +251,8 @@ def _profile_payload(profile, template, item_groups) -> dict:
 	return {
 		"company": profile.company,
 		"currency": template.get("currency") or profile.get("currency"),
-		"selling_price_list": template.get("selling_price_list")
-		or profile.get("selling_price_list"),
-		"price_list_currency": template.get("price_list_currency")
-		or profile.get("price_list_currency"),
+		"selling_price_list": template.get("selling_price_list") or profile.get("selling_price_list"),
+		"price_list_currency": template.get("price_list_currency") or profile.get("price_list_currency"),
 		"plc_conversion_rate": flt(template.get("plc_conversion_rate"))
 		or flt(profile.get("plc_conversion_rate"))
 		or 1.0,
@@ -284,8 +265,7 @@ def _profile_payload(profile, template, item_groups) -> dict:
 		"offline_time_limit_hours": float(outbox_settings.offline_time_limit_hours(profile.name)),
 		"taxes_and_charges": profile.get("taxes_and_charges") or None,
 		"tax_category": profile.get("tax_category") or None,
-		"apply_discount_on": profile.get("apply_discount_on")
-		or template.get("apply_discount_on"),
+		"apply_discount_on": profile.get("apply_discount_on") or template.get("apply_discount_on"),
 		"payment_modes": payment_modes,
 		"item_groups": item_groups,
 		"default_customer": profile.get("customer") or None,
@@ -472,9 +452,7 @@ def _items_payload(profile, item_groups, configured_groups) -> list[dict]:
 				continue
 			if row.get("valid_upto") and getdate(row.valid_upto) < today_date:
 				continue
-			bucket = rates_by_item.setdefault(
-				row.item_code, {"rates": {}, "currency": None}
-			)
+			bucket = rates_by_item.setdefault(row.item_code, {"rates": {}, "currency": None})
 			uom = row.get("uom") or stock_uoms.get(row.item_code)
 			if uom and uom not in bucket["rates"]:
 				bucket["rates"][uom] = flt(row.price_list_rate)
@@ -568,11 +546,7 @@ _CUSTOMER_FIELDS = [
 
 def _customers_payload() -> list[dict]:
 	meta = frappe.get_meta("Customer")
-	fields = [
-		field
-		for field in _CUSTOMER_FIELDS
-		if field == "name" or (meta and meta.has_field(field))
-	]
+	fields = [field for field in _CUSTOMER_FIELDS if field == "name" or (meta and meta.has_field(field))]
 	rows = frappe.get_all(
 		"Customer",
 		fields=fields,
@@ -649,11 +623,7 @@ def get_till_copy(pos_profile: str) -> dict:
 	_check_pos_profile_access(pos_profile)
 
 	profile = frappe.get_cached_doc("POS Profile", pos_profile)
-	configured_groups = [
-		row.item_group
-		for row in profile.get("item_groups") or []
-		if row.get("item_group")
-	]
+	configured_groups = [row.item_group for row in profile.get("item_groups") or [] if row.get("item_group")]
 	item_groups = get_item_groups(profile.name)
 	template = _build_template(profile)
 	items = _items_payload(profile, item_groups, configured_groups)

@@ -119,7 +119,9 @@ function makeCopy(overrides = {}) {
 			},
 		},
 		items: [item1, item2],
-		taxes: [{ charge_type: "On Net Total", account_head: "VAT - TC", description: "VAT", rate: 5 }],
+		taxes: [
+			{ charge_type: "On Net Total", account_head: "VAT - TC", description: "VAT", rate: 5 },
+		],
 		customers: [customer],
 		stock: { [WAREHOUSE]: { "ITEM-1": 10, "ITEM-2": 4 } },
 		company: { name: "_Test Company", company_name: "_Test Company" },
@@ -167,7 +169,9 @@ describe("offline_responder", () => {
 				{ method: "run_doc_method", docMethod: "process_item_selection" },
 				{ method: "erpnext.stock.get_item_details.get_item_details" },
 				{ method: "erpnext.stock.get_item_details.apply_price_list" },
-				{ method: "erpnext.accounts.doctype.pricing_rule.pricing_rule.apply_pricing_rule" },
+				{
+					method: "erpnext.accounts.doctype.pricing_rule.pricing_rule.apply_pricing_rule",
+				},
 				{
 					method: "erpnext.accounts.doctype.pricing_rule.pricing_rule.remove_pricing_rule_for_item",
 				},
@@ -181,7 +185,9 @@ describe("offline_responder", () => {
 				},
 			];
 			for (const call of allowed) {
-				expect(responder.handles({ docMethod: null, args: {}, opts: {}, ...call })).toBe(true);
+				expect(responder.handles({ docMethod: null, args: {}, opts: {}, ...call })).toBe(
+					true
+				);
 			}
 			const rejected = [
 				{ method: "pos_outbox.api.ingest.ingest" },
@@ -190,7 +196,9 @@ describe("offline_responder", () => {
 				{ method: "erpnext.stock.get_item_details.get_item_tax_template" },
 			];
 			for (const call of rejected) {
-				expect(responder.handles({ docMethod: null, args: {}, opts: {}, ...call })).toBe(false);
+				expect(responder.handles({ docMethod: null, args: {}, opts: {}, ...call })).toBe(
+					false
+				);
 			}
 		});
 	});
@@ -223,7 +231,9 @@ describe("offline_responder", () => {
 				getItemsCall({ item_group: "All Item Groups", search_term: "tea" })
 			);
 			expect(result.items.map((row) => row.item_code)).toEqual(["ITEM-1"]);
-			const all = await responder.respond(getItemsCall({ item_group: "All Item Groups", search_term: "" }));
+			const all = await responder.respond(
+				getItemsCall({ item_group: "All Item Groups", search_term: "" })
+			);
 			expect(all.items.map((row) => row.item_code)).toEqual(["ITEM-1", "ITEM-2"]);
 		});
 
@@ -231,7 +241,12 @@ describe("offline_responder", () => {
 			const two = makeCopy({
 				items: [
 					...makeCopy().items,
-					{ ...makeCopy().items[0], item_code: "ITEM-3", item_name: "Coffee", barcodes: [] },
+					{
+						...makeCopy().items[0],
+						item_code: "ITEM-3",
+						item_name: "Coffee",
+						barcodes: [],
+					},
 				],
 				profile: { ...makeCopy().profile, item_groups: ["Beverages"] },
 			});
@@ -285,7 +300,15 @@ describe("offline_responder", () => {
 			const { responder } = makeResponder();
 			const doc = {
 				doctype: "POS Invoice",
-				items: [{ doctype: "POS Invoice Item", name: "row-1", idx: 1, item_code: "ITEM-1", qty: 2 }],
+				items: [
+					{
+						doctype: "POS Invoice Item",
+						name: "row-1",
+						idx: 1,
+						item_code: "ITEM-1",
+						qty: 2,
+					},
+				],
 			};
 			const result = await responder.respond({
 				method: "run_doc_method",
@@ -322,7 +345,16 @@ describe("offline_responder", () => {
 			const { responder } = makeResponder();
 			const doc = {
 				doctype: "POS Invoice",
-				items: [{ doctype: "POS Invoice Item", name: "row-1", idx: 1, item_code: "ITEM-1", qty: 2, uom: "Box" }],
+				items: [
+					{
+						doctype: "POS Invoice Item",
+						name: "row-1",
+						idx: 1,
+						item_code: "ITEM-1",
+						qty: 2,
+						uom: "Box",
+					},
+				],
 			};
 			const result = await responder.respond({
 				method: "run_doc_method",
@@ -344,7 +376,15 @@ describe("offline_responder", () => {
 			const { responder } = makeResponder();
 			const doc = {
 				doctype: "POS Invoice",
-				items: [{ doctype: "POS Invoice Item", name: "row-1", idx: 1, item_code: "ITEM-2", qty: 1 }],
+				items: [
+					{
+						doctype: "POS Invoice Item",
+						name: "row-1",
+						idx: 1,
+						item_code: "ITEM-2",
+						qty: 1,
+					},
+				],
 			};
 			await expect(
 				responder.respond({
@@ -497,7 +537,12 @@ describe("offline_responder", () => {
 			const result = await responder.respond({
 				method: "erpnext.accounts.doctype.pricing_rule.pricing_rule.remove_pricing_rule_for_item",
 				docMethod: null,
-				args: { pricing_rules: "", item_details: itemDetails, item_code: "ITEM-1", rate: 10 },
+				args: {
+					pricing_rules: "",
+					item_details: itemDetails,
+					item_code: "ITEM-1",
+					rate: 10,
+				},
 				opts: {},
 			});
 			expect(result).toEqual(itemDetails);

@@ -17,12 +17,14 @@ function expectedStamp(config) {
 				typeof configured.app_build === "string" && configured.app_build
 					? configured.app_build
 					: typeof config?.build === "string"
-						? config.build
-						: "",
+					? config.build
+					: "",
 			pos_asset_hash:
 				typeof configured.pos_asset_hash === "string" ? configured.pos_asset_hash : "",
 			outbox_asset_hash:
-				typeof configured.outbox_asset_hash === "string" ? configured.outbox_asset_hash : "",
+				typeof configured.outbox_asset_hash === "string"
+					? configured.outbox_asset_hash
+					: "",
 		};
 	}
 	return {
@@ -83,7 +85,9 @@ export async function refreshTillCopy({
 	const existing = await loadTillCopy({ outbox, config });
 	const expectedProfile = typeof profile === "string" && profile ? profile : null;
 	const reusable =
-		existing && (!expectedProfile || existing.pos_profile === expectedProfile) ? existing : null;
+		existing && (!expectedProfile || existing.pos_profile === expectedProfile)
+			? existing
+			: null;
 	if (reusable) {
 		const capturedMs = Date.parse(reusable.captured_at);
 		const age = now() - capturedMs;

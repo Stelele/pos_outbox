@@ -23,9 +23,7 @@ def _parse_entries(export_json):
 		return export_json
 	if not isinstance(export_json, dict):
 		frappe.throw(_("Invalid export file."))
-	if cint(export_json.get("schema_version")) != 1 or not isinstance(
-		export_json.get("entries"), list
-	):
+	if cint(export_json.get("schema_version")) != 1 or not isinstance(export_json.get("entries"), list):
 		frappe.throw(_("Invalid export file."))
 	return export_json.get("entries")
 

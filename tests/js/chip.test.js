@@ -20,7 +20,13 @@ function makeDoc() {
 		appendChild() {},
 		remove() {},
 	};
-	return { el, textEl, createElement: () => el, body: { appendChild() {} }, documentElement: { appendChild() {} } };
+	return {
+		el,
+		textEl,
+		createElement: () => el,
+		body: { appendChild() {} },
+		documentElement: { appendChild() {} },
+	};
 }
 
 function makeWin() {

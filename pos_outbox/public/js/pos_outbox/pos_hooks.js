@@ -608,9 +608,7 @@ export function installPosHooks(proto, deps = {}) {
 		}
 		const customers = Array.isArray(copy?.customers) ? copy.customers : [];
 		const known = new Set(
-			customers
-				.map((row) => (typeof row === "string" ? row : row?.name))
-				.filter(Boolean)
+			customers.map((row) => (typeof row === "string" ? row : row?.name)).filter(Boolean)
 		);
 		if (!doc.customer || !known.has(doc.customer)) return MSG.NEW_CUSTOMER_OFFLINE;
 		return null;

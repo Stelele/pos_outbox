@@ -882,11 +882,13 @@ function initPosOutbox() {
 		const clockWatchTimer = setInterval(() => {
 			clockWatchTick();
 		}, CLOCK_WATCH_MS);
-		if (clockWatchTimer && typeof clockWatchTimer.unref === "function") clockWatchTimer.unref();
+		if (clockWatchTimer && typeof clockWatchTimer.unref === "function")
+			clockWatchTimer.unref();
 		const copyRefreshTimer = setInterval(() => {
 			if (active && health.state === "online") refreshCopy();
 		}, COPY_REFRESH_MS);
-		if (copyRefreshTimer && typeof copyRefreshTimer.unref === "function") copyRefreshTimer.unref();
+		if (copyRefreshTimer && typeof copyRefreshTimer.unref === "function")
+			copyRefreshTimer.unref();
 
 		async function ensureRegistered(controller) {
 			const profile = controller?.pos_profile || controller?.frm?.doc?.pos_profile;

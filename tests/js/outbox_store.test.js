@@ -79,7 +79,11 @@ describe("Outbox store", () => {
 
 	it("commitSale stores an optional receipt snapshot on the entry", async () => {
 		const { outbox } = await freshOutbox();
-		const receipt = { customer: "CUST-1", items: [{ item_name: "Tea", qty: 1 }], grand_total: 10 };
+		const receipt = {
+			customer: "CUST-1",
+			items: [{ item_name: "Tea", qty: 1 }],
+			grand_total: 10,
+		};
 		const offline = await outbox.commitSale(sale({ mode: "offline", receipt }));
 		expect(offline.receipt).toEqual(receipt);
 		const [stored] = await outbox.pending();

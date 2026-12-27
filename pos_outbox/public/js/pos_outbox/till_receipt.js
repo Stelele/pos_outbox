@@ -115,7 +115,9 @@ export function renderTillReceipt(entry, copy, { copyNo = 0 } = {}) {
 	lines.push('<div class="till-receipt-header">');
 	if (logo) {
 		lines.push(
-			`<img class="till-receipt-logo" src="${escapeHtml(logo)}" alt="${escapeHtml(companyName)}">`
+			`<img class="till-receipt-logo" src="${escapeHtml(logo)}" alt="${escapeHtml(
+				companyName
+			)}">`
 		);
 	}
 	if (companyName) {
@@ -135,35 +137,53 @@ export function renderTillReceipt(entry, copy, { copyNo = 0 } = {}) {
 	}
 	lines.push('<div class="till-receipt-meta">');
 	lines.push(
-		`<div><span>${escapeHtml(translate("Till receipt no"))}:</span> ${escapeHtml(entry?.till_receipt_no || "")}</div>`
+		`<div><span>${escapeHtml(translate("Till receipt no"))}:</span> ${escapeHtml(
+			entry?.till_receipt_no || ""
+		)}</div>`
 	);
 	lines.push(
-		`<div><span>${escapeHtml(translate("Sale time"))}:</span> ${escapeHtml(formatSaleTime(entry?.sale_time))}</div>`
+		`<div><span>${escapeHtml(translate("Sale time"))}:</span> ${escapeHtml(
+			formatSaleTime(entry?.sale_time)
+		)}</div>`
 	);
-	lines.push(`<div><span>${escapeHtml(translate("Cashier"))}:</span> ${escapeHtml(cashier)}</div>`);
+	lines.push(
+		`<div><span>${escapeHtml(translate("Cashier"))}:</span> ${escapeHtml(cashier)}</div>`
+	);
 	const customerName = receipt.customer_name || receipt.customer || "";
 	if (customerName) {
 		lines.push(
-			`<div><span>${escapeHtml(translate("Customer"))}:</span> ${escapeHtml(customerName)}</div>`
+			`<div><span>${escapeHtml(translate("Customer"))}:</span> ${escapeHtml(
+				customerName
+			)}</div>`
 		);
 	}
 	if (posProfile) {
 		lines.push(
-			`<div><span>${escapeHtml(translate("POS Profile"))}:</span> ${escapeHtml(posProfile)}</div>`
+			`<div><span>${escapeHtml(translate("POS Profile"))}:</span> ${escapeHtml(
+				posProfile
+			)}</div>`
 		);
 	}
 	lines.push("</div>");
 
 	lines.push('<table class="till-receipt-items">');
 	lines.push(
-		`<thead><tr><th>${escapeHtml(translate("Item"))}</th><th>${escapeHtml(translate("Qty"))}</th><th>${escapeHtml(translate("Rate"))}</th><th>${escapeHtml(translate("Amount"))}</th></tr></thead>`
+		`<thead><tr><th>${escapeHtml(translate("Item"))}</th><th>${escapeHtml(
+			translate("Qty")
+		)}</th><th>${escapeHtml(translate("Rate"))}</th><th>${escapeHtml(
+			translate("Amount")
+		)}</th></tr></thead>`
 	);
 	lines.push("<tbody>");
 	for (const row of items) {
 		const name = row?.item_name || row?.item_code || "";
 		const uom = row?.uom ? ` ${row.uom}` : "";
 		lines.push(
-			`<tr><td class="till-receipt-item-name">${escapeHtml(name)}</td><td>${escapeHtml(qtyText(row?.qty))}${escapeHtml(uom)}</td><td>${escapeHtml(money(row?.rate))}</td><td>${escapeHtml(money(row?.amount))}</td></tr>`
+			`<tr><td class="till-receipt-item-name">${escapeHtml(name)}</td><td>${escapeHtml(
+				qtyText(row?.qty)
+			)}${escapeHtml(uom)}</td><td>${escapeHtml(money(row?.rate))}</td><td>${escapeHtml(
+				money(row?.amount)
+			)}</td></tr>`
 		);
 	}
 	lines.push("</tbody>");
@@ -171,26 +191,36 @@ export function renderTillReceipt(entry, copy, { copyNo = 0 } = {}) {
 
 	lines.push('<div class="till-receipt-totals">');
 	lines.push(
-		`<div><span>${escapeHtml(translate("Total"))}:</span> ${escapeHtml(money(receipt.total))}</div>`
+		`<div><span>${escapeHtml(translate("Total"))}:</span> ${escapeHtml(
+			money(receipt.total)
+		)}</div>`
 	);
 	if (taxes.length) {
 		lines.push('<div class="till-receipt-taxes">');
 		for (const tax of taxes) {
 			lines.push(
-				`<div><span>${escapeHtml(tax?.description || translate("Tax"))}:</span> ${escapeHtml(money(tax?.tax_amount))}</div>`
+				`<div><span>${escapeHtml(
+					tax?.description || translate("Tax")
+				)}:</span> ${escapeHtml(money(tax?.tax_amount))}</div>`
 			);
 		}
 		lines.push("</div>");
 	}
 	lines.push(
-		`<div><span>${escapeHtml(translate("Grand total"))}:</span> ${escapeHtml(money(receipt.grand_total))}</div>`
+		`<div><span>${escapeHtml(translate("Grand total"))}:</span> ${escapeHtml(
+			money(receipt.grand_total)
+		)}</div>`
 	);
 	lines.push(
-		`<div><span>${escapeHtml(translate("Rounded total"))}:</span> ${escapeHtml(money(receipt.rounded_total))}</div>`
+		`<div><span>${escapeHtml(translate("Rounded total"))}:</span> ${escapeHtml(
+			money(receipt.rounded_total)
+		)}</div>`
 	);
 	if (numberOr(receipt.rounding_adjustment) !== 0) {
 		lines.push(
-			`<div><span>${escapeHtml(translate("Rounding adjustment"))}:</span> ${escapeHtml(money(receipt.rounding_adjustment))}</div>`
+			`<div><span>${escapeHtml(translate("Rounding adjustment"))}:</span> ${escapeHtml(
+				money(receipt.rounding_adjustment)
+			)}</div>`
 		);
 	}
 	lines.push("</div>");
@@ -198,14 +228,20 @@ export function renderTillReceipt(entry, copy, { copyNo = 0 } = {}) {
 	lines.push('<div class="till-receipt-payments">');
 	for (const payment of payments) {
 		lines.push(
-			`<div><span>${escapeHtml(payment?.mode_of_payment || translate("Payment"))}:</span> ${escapeHtml(money(payment?.amount))}</div>`
+			`<div><span>${escapeHtml(
+				payment?.mode_of_payment || translate("Payment")
+			)}:</span> ${escapeHtml(money(payment?.amount))}</div>`
 		);
 	}
 	lines.push(
-		`<div><span>${escapeHtml(translate("Paid"))}:</span> ${escapeHtml(money(receipt.paid_total))}</div>`
+		`<div><span>${escapeHtml(translate("Paid"))}:</span> ${escapeHtml(
+			money(receipt.paid_total)
+		)}</div>`
 	);
 	lines.push(
-		`<div><span>${escapeHtml(translate("Change"))}:</span> ${escapeHtml(money(receipt.change))}</div>`
+		`<div><span>${escapeHtml(translate("Change"))}:</span> ${escapeHtml(
+			money(receipt.change)
+		)}</div>`
 	);
 	lines.push("</div>");
 
@@ -236,7 +272,9 @@ export function printTillReceipt(html) {
 		}
 		frameDoc.open();
 		frameDoc.write(
-			`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(translate("Till receipt"))}</title></head><body>${html}</body></html>`
+			`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(
+				translate("Till receipt")
+			)}</title></head><body>${html}</body></html>`
 		);
 		frameDoc.close();
 		try {

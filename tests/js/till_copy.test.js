@@ -56,7 +56,9 @@ describe("till_copy", () => {
 		});
 
 		it("is false when app_build differs", () => {
-			expect(copyStampMatches(makeCopy({ stamp: { app_build: "0.0.2" } }), STAMP)).toBe(false);
+			expect(copyStampMatches(makeCopy({ stamp: { app_build: "0.0.2" } }), STAMP)).toBe(
+				false
+			);
 			expect(copyStampMatches(makeCopy(), { ...STAMP, app_build: "0.0.2" })).toBe(false);
 		});
 
@@ -71,7 +73,10 @@ describe("till_copy", () => {
 
 		it("is false when outbox_asset_hash differs", () => {
 			expect(
-				copyStampMatches(makeCopy({ stamp: { outbox_asset_hash: "/assets/old.js" } }), STAMP)
+				copyStampMatches(
+					makeCopy({ stamp: { outbox_asset_hash: "/assets/old.js" } }),
+					STAMP
+				)
 			).toBe(false);
 			expect(
 				copyStampMatches(makeCopy(), { ...STAMP, outbox_asset_hash: "/assets/new.js" })
@@ -91,27 +96,32 @@ describe("till_copy", () => {
 		});
 
 		it("is false when empty and non-empty hash values differ", () => {
-			expect(
-				copyStampMatches(makeCopy({ stamp: { pos_asset_hash: "" } }), STAMP)
-			).toBe(false);
-			expect(
-				copyStampMatches(makeCopy(), { ...STAMP, outbox_asset_hash: "" })
-			).toBe(false);
+			expect(copyStampMatches(makeCopy({ stamp: { pos_asset_hash: "" } }), STAMP)).toBe(
+				false
+			);
+			expect(copyStampMatches(makeCopy(), { ...STAMP, outbox_asset_hash: "" })).toBe(false);
 		});
 
 		it("is false for missing or non-string stamp fields", () => {
 			expect(copyStampMatches(null, STAMP)).toBe(false);
 			expect(copyStampMatches({}, STAMP)).toBe(false);
 			expect(copyStampMatches({ stamp: { ...STAMP } }, null)).toBe(false);
-			expect(copyStampMatches({ stamp: { app_build: "0.0.1" } }, { app_build: "0.0.1" })).toBe(
-				false
-			);
+			expect(
+				copyStampMatches({ stamp: { app_build: "0.0.1" } }, { app_build: "0.0.1" })
+			).toBe(false);
 			expect(copyStampMatches(makeCopy({ stamp: { app_build: "" } }), STAMP)).toBe(false);
-			expect(copyStampMatches(makeCopy({ stamp: { pos_asset_hash: undefined } }), STAMP)).toBe(false);
-			expect(copyStampMatches(makeCopy({ stamp: { outbox_asset_hash: 1 } }), STAMP)).toBe(false);
-			expect(copyStampMatches(makeCopy({ stamp: { app_build: 1 } }), { ...STAMP, app_build: "1" })).toBe(
+			expect(
+				copyStampMatches(makeCopy({ stamp: { pos_asset_hash: undefined } }), STAMP)
+			).toBe(false);
+			expect(copyStampMatches(makeCopy({ stamp: { outbox_asset_hash: 1 } }), STAMP)).toBe(
 				false
 			);
+			expect(
+				copyStampMatches(makeCopy({ stamp: { app_build: 1 } }), {
+					...STAMP,
+					app_build: "1",
+				})
+			).toBe(false);
 			expect(copyStampMatches(makeCopy(), { ...STAMP, app_build: "" })).toBe(false);
 		});
 	});
@@ -159,7 +169,11 @@ describe("till_copy", () => {
 
 		it("clears a copy with non-empty hashes when the fallback hashes are empty", async () => {
 			const copy = makeCopy({
-				stamp: { app_build: "0.0.1", pos_asset_hash: "/assets/old.js", outbox_asset_hash: "" },
+				stamp: {
+					app_build: "0.0.1",
+					pos_asset_hash: "/assets/old.js",
+					outbox_asset_hash: "",
+				},
 			});
 			const outbox = makeOutbox(copy);
 
@@ -292,7 +306,12 @@ describe("till_copy", () => {
 			const outbox = makeOutbox(bad);
 			const rpc = vi.fn(async () => fresh);
 
-			const result = await refreshTillCopy({ outbox, rpc, config: CONFIG, profile: "Main POS" });
+			const result = await refreshTillCopy({
+				outbox,
+				rpc,
+				config: CONFIG,
+				profile: "Main POS",
+			});
 
 			expect(rpc).toHaveBeenCalledTimes(1);
 			expect(result).toBe(fresh);

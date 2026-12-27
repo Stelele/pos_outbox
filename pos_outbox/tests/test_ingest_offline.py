@@ -207,9 +207,7 @@ class TestIngestOffline(IngestFixtureBed):
 
 		self.assertEqual(result["status"], "held")
 		self.assertIsNone(result["invoice"])
-		self.assertIn(
-			"Card and EcoCash need internet — take cash or wait.", result["message"] or ""
-		)
+		self.assertIn("Card and EcoCash need internet — take cash or wait.", result["message"] or "")
 		self.assertEqual(frappe.db.count("POS Invoice", {"pos_outbox_id": entry["uuid"]}), 0)
 		self.assertEqual(len(self._warnings(entry["uuid"], "held")), 1)
 
@@ -292,28 +290,20 @@ class TestIngestOffline(IngestFixtureBed):
 
 		first = ingest_one(entry, self.device, interactive=False)
 		self.assertEqual(first["status"], "accepted")
-		self.assertEqual(
-			frappe.db.get_value("POS Outbox Entry", entry["uuid"], "reprint_count"), 1
-		)
+		self.assertEqual(frappe.db.get_value("POS Outbox Entry", entry["uuid"], "reprint_count"), 1)
 
 		replay_zero = dict(entry, reprint_count=0)
 		second = ingest_one(replay_zero, self.device, interactive=False)
 		self.assertEqual(second["status"], "accepted")
 		self.assertEqual(second["invoice"], first["invoice"])
-		self.assertEqual(
-			frappe.db.get_value("POS Outbox Entry", entry["uuid"], "reprint_count"), 1
-		)
+		self.assertEqual(frappe.db.get_value("POS Outbox Entry", entry["uuid"], "reprint_count"), 1)
 
 		replay_three = dict(entry, reprint_count=3)
 		third = ingest_one(replay_three, self.device, interactive=False)
 		self.assertEqual(third["status"], "accepted")
-		self.assertEqual(
-			frappe.db.get_value("POS Outbox Entry", entry["uuid"], "reprint_count"), 3
-		)
+		self.assertEqual(frappe.db.get_value("POS Outbox Entry", entry["uuid"], "reprint_count"), 3)
 
 		replay_one = dict(entry, reprint_count=1)
 		fourth = ingest_one(replay_one, self.device, interactive=False)
 		self.assertEqual(fourth["status"], "accepted")
-		self.assertEqual(
-			frappe.db.get_value("POS Outbox Entry", entry["uuid"], "reprint_count"), 3
-		)
+		self.assertEqual(frappe.db.get_value("POS Outbox Entry", entry["uuid"], "reprint_count"), 3)

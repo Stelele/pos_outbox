@@ -117,7 +117,9 @@ export function installTransferButtons({
 			const result = await outbox.importAll(file);
 			const conflicts = Array.isArray(result?.conflicts) ? result.conflicts.length : 0;
 			alertUser(
-				`Outbox import: ${Number(result?.added) || 0} added, ${Number(result?.skipped) || 0} skipped, ${conflicts} conflicts.`
+				`Outbox import: ${Number(result?.added) || 0} added, ${
+					Number(result?.skipped) || 0
+				} skipped, ${conflicts} conflicts.`
 			);
 		} catch (error) {
 			console.error("[pos_outbox] import failed", error);

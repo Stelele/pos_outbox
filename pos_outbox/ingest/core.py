@@ -225,9 +225,7 @@ def _validate_entry(entry, device, row):
 def _mark_accepted(entry, device, invoice=None, **extra_fields):
 	uuid = entry.get("uuid")
 	seq = cint(entry.get("seq"))
-	stored_reprints = cint(
-		frappe.db.get_value("POS Outbox Entry", uuid, "reprint_count")
-	)
+	stored_reprints = cint(frappe.db.get_value("POS Outbox Entry", uuid, "reprint_count"))
 	fields = {
 		"status": "accepted",
 		"pos_invoice": invoice.name if invoice else None,

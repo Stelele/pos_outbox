@@ -543,7 +543,10 @@ describe("installTransport", () => {
 			handles: vi.fn(() => true),
 			respond: vi.fn(async () => ({ items: [{ item_code: "ITEM-1" }] })),
 		};
-		const { frappe, calls, records, health } = setup({ offline: true, offlineResponder: responder });
+		const { frappe, calls, records, health } = setup({
+			offline: true,
+			offlineResponder: responder,
+		});
 		const callback = vi.fn();
 		const error = vi.fn();
 		const always = vi.fn();
@@ -613,7 +616,9 @@ describe("installTransport", () => {
 		const responder = {
 			handles: vi.fn(() => true),
 			respond: vi.fn(async () => {
-				const err = new Error("New customers need internet — use an existing customer or wait.");
+				const err = new Error(
+					"New customers need internet — use an existing customer or wait."
+				);
 				err.exc_type = "ValidationError";
 				throw err;
 			}),
@@ -752,7 +757,10 @@ describe("installTransport", () => {
 		const doc = { doctype: "POS Invoice", name: "POS-INV-0001" };
 		const responder = {
 			handles: vi.fn(() => true),
-			respond: vi.fn(async () => ({ docs: [doc], message: { print_format: "POS Invoice" } })),
+			respond: vi.fn(async () => ({
+				docs: [doc],
+				message: { print_format: "POS Invoice" },
+			})),
 		};
 		const { frappe, calls } = setup({ offline: true, offlineResponder: responder });
 		frappe.model = { sync: vi.fn((data) => order.push(["sync", data])) };
@@ -772,10 +780,6 @@ describe("installTransport", () => {
 		expect(calls).toHaveLength(0);
 		expect(frappe.model.sync).toHaveBeenCalledTimes(1);
 		expect(frappe.model.sync).toHaveBeenCalledWith(result);
-		expect(order).toEqual([
-			["sync", result],
-			["callback", doc],
-			["always"],
-		]);
+		expect(order).toEqual([["sync", result], ["callback", doc], ["always"]]);
 	});
 });

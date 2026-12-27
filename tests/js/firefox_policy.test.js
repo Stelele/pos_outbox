@@ -37,7 +37,10 @@ describe("Firefox lockdown policy pack", () => {
 	});
 
 	it("rollout docs mention policies.json, --kiosk and persist()", () => {
-		for (const file of ["../../ops/firefox-lockdown/README.md", "../../docs/ops/firefox-lockdown.md"]) {
+		for (const file of [
+			"../../ops/firefox-lockdown/README.md",
+			"../../docs/ops/firefox-lockdown.md",
+		]) {
 			const text = read(file);
 			expect(text).toContain("policies.json");
 			expect(text).toContain("--kiosk");

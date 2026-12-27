@@ -53,9 +53,7 @@ class TestImportExport(IngestFixtureBed):
 		invoice_name = first["results"][0]["invoice"]
 		self.assertTrue(frappe.db.exists("POS Invoice", invoice_name))
 		self.assertEqual(frappe.db.count("POS Invoice", {"pos_outbox_id": entry["uuid"]}), 1)
-		self.assertEqual(
-			frappe.db.get_value("POS Outbox Entry", entry["uuid"], "status"), "accepted"
-		)
+		self.assertEqual(frappe.db.get_value("POS Outbox Entry", entry["uuid"], "status"), "accepted")
 
 		replay = import_export(frappe.as_json(export))
 

@@ -113,7 +113,7 @@ function rateForUom(item, uom) {
 	const stockRate =
 		item.price_list_rate !== null && item.price_list_rate !== undefined
 			? item.price_list_rate
-			: (rates[item.stock_uom] ?? null);
+			: rates[item.stock_uom] ?? null;
 	if (!uom || uom === item.stock_uom) return stockRate;
 	if (rates[uom] !== null && rates[uom] !== undefined) return rates[uom];
 	return null;
@@ -131,8 +131,7 @@ function detailFor(copy, item, options = {}) {
 	const factor = conversionFactor(item, uom);
 	const qty = Number(options.qty) > 0 ? Number(options.qty) : 1;
 	const rate = rateForUom(item, uom) ?? 0;
-	const warehouse =
-		options.warehouse || options.set_warehouse || copy.profile?.warehouse || "";
+	const warehouse = options.warehouse || options.set_warehouse || copy.profile?.warehouse || "";
 	const currency = item.currency || copy.profile?.currency || null;
 	return {
 		item_code: item.item_code,
@@ -241,9 +240,7 @@ export function createOfflineResponder({ tillCopy, outbox, getProfile } = {}) {
 	function copyOrThrow() {
 		const copy = resolveCopy();
 		if (!copy) {
-			throw validationError(
-				"The till copy is not available offline. Reconnect to load it."
-			);
+			throw validationError("The till copy is not available offline. Reconnect to load it.");
 		}
 		return copy;
 	}
@@ -282,16 +279,30 @@ export function createOfflineResponder({ tillCopy, outbox, getProfile } = {}) {
 			itemGroups.has(args.item_group)
 				? args.item_group
 				: null;
-		const term = String(args.search_term || "").trim().toLowerCase();
+		const term = String(args.search_term || "")
+			.trim()
+			.toLowerCase();
 
 		let items = (copy.items || []).filter((item) => {
 			if (allowedGroups.size && !allowedGroups.has(item.item_group)) return false;
 			if (groupFilter && item.item_group !== groupFilter) return false;
 			if (!term) return true;
-			if (String(item.item_code || "").toLowerCase().includes(term)) return true;
-			if (String(item.item_name || "").toLowerCase().includes(term)) return true;
+			if (
+				String(item.item_code || "")
+					.toLowerCase()
+					.includes(term)
+			)
+				return true;
+			if (
+				String(item.item_name || "")
+					.toLowerCase()
+					.includes(term)
+			)
+				return true;
 			return (item.barcodes || []).some((barcode) =>
-				String(barcode.barcode || "").toLowerCase().includes(term)
+				String(barcode.barcode || "")
+					.toLowerCase()
+					.includes(term)
 			);
 		});
 
@@ -561,9 +572,7 @@ export function createOfflineResponder({ tillCopy, outbox, getProfile } = {}) {
 			return removePricingRuleForItem(call);
 		}
 		if (PARTY_METHODS.has(method)) return getPartyDetails(call);
-		if (
-			method === "erpnext.accounts.doctype.pos_invoice.pos_invoice.get_stock_availability"
-		) {
+		if (method === "erpnext.accounts.doctype.pos_invoice.pos_invoice.get_stock_availability") {
 			return getStockAvailability(call);
 		}
 		throw validationError(`This action needs internet — ${method} is not available offline.`);

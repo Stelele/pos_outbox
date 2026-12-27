@@ -11,8 +11,7 @@
 
 export const CLOCK_TOLERANCE_MS = 5 * 60 * 1000;
 
-const LOCAL_DATETIME =
-	/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?$/;
+const LOCAL_DATETIME = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?$/;
 
 function finiteNumber(value) {
 	if (value === null || value === undefined || value === "") return null;

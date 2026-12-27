@@ -39,9 +39,7 @@ class TestTillCopy(OutboxFixtureBed):
 	def _ensure_uom(self, name="OBOX Box"):
 		if not frappe.db.exists("UOM", name):
 			frappe.get_doc({"doctype": "UOM", "uom_name": name}).insert(ignore_permissions=True)
-			self.addCleanup(
-				frappe.delete_doc, "UOM", name, ignore_permissions=True, force=True
-			)
+			self.addCleanup(frappe.delete_doc, "UOM", name, ignore_permissions=True, force=True)
 		return name
 
 	def _create_item(self, item_group, uoms=None):
@@ -217,10 +215,7 @@ class TestTillCopy(OutboxFixtureBed):
 		self.assertEqual(copy["taxes"], template["taxes"])
 		self.assertIsInstance(template["payments"], list)
 		self.assertEqual(
-			[
-				(row["mode_of_payment"], row["account"], row["type"])
-				for row in template["payments"]
-			],
+			[(row["mode_of_payment"], row["account"], row["type"]) for row in template["payments"]],
 			[("Cash", "Cash - _TC", "Cash")],
 		)
 
@@ -253,12 +248,15 @@ class TestTillCopy(OutboxFixtureBed):
 			"currency",
 		):
 			self.assertIn(key, item)
-		company_defaults = frappe.db.get_value(
-			"Company",
-			COMPANY,
-			["default_income_account", "default_expense_account", "cost_center"],
-			as_dict=True,
-		) or {}
+		company_defaults = (
+			frappe.db.get_value(
+				"Company",
+				COMPANY,
+				["default_income_account", "default_expense_account", "cost_center"],
+				as_dict=True,
+			)
+			or {}
+		)
 		self.assertTrue(item["income_account"])
 		self.assertTrue(item["expense_account"])
 		self.assertTrue(item["cost_center"])
@@ -375,9 +373,7 @@ class TestTillCopy(OutboxFixtureBed):
 	def test_pick_item_tax_skips_future_rows(self):
 		tomorrow = add_days(today(), 1)
 		yesterday = add_days(today(), -1)
-		self.assertIsNone(
-			_pick_item_tax([{"item_tax_template": "Future", "valid_from": tomorrow}], None)
-		)
+		self.assertIsNone(_pick_item_tax([{"item_tax_template": "Future", "valid_from": tomorrow}], None))
 		self.assertEqual(
 			_pick_item_tax(
 				[
@@ -398,9 +394,7 @@ class TestTillCopy(OutboxFixtureBed):
 		self.assertEqual(copy["template"]["company"], COMPANY)
 		self.assertEqual(copy["template"]["selling_price_list"], "Standard Selling")
 		self.assertTrue(log_error.called)
-		self.assertEqual(
-			log_error.call_args.kwargs["title"], "POS Outbox till copy template fallback"
-		)
+		self.assertEqual(log_error.call_args.kwargs["title"], "POS Outbox till copy template fallback")
 
 	def test_till_copy_template_unexpected_error_propagates(self):
 		doc_cls = type(frappe.new_doc("POS Invoice"))
@@ -415,11 +409,14 @@ class TestTillCopy(OutboxFixtureBed):
 		self.assertEqual(config["build"], __version__)
 		self.assertIn("min_build", config)
 		self.assertEqual(config["till_copy_stamp"], till_copy_stamp())
-		self.assertEqual(config["till_copy_stamp"], {
-			"app_build": __version__,
-			"pos_asset_hash": till_copy_stamp()["pos_asset_hash"],
-			"outbox_asset_hash": till_copy_stamp()["outbox_asset_hash"],
-		})
+		self.assertEqual(
+			config["till_copy_stamp"],
+			{
+				"app_build": __version__,
+				"pos_asset_hash": till_copy_stamp()["pos_asset_hash"],
+				"outbox_asset_hash": till_copy_stamp()["outbox_asset_hash"],
+			},
+		)
 		self.assertEqual(
 			config["offline_time_limit_hours"],
 			float(outbox_settings.offline_time_limit_hours()),

@@ -150,9 +150,10 @@ def _validate_offline_payments(doc, profile) -> None:
 		if not mode:
 			raise frappe.ValidationError(OFFLINE_NON_CASH)
 		if mode not in cash_modes:
-			cash_modes[mode] = mode in profile_modes and (
-				frappe.db.get_value("Mode of Payment", mode, "type") or ""
-			) == "Cash"
+			cash_modes[mode] = (
+				mode in profile_modes
+				and (frappe.db.get_value("Mode of Payment", mode, "type") or "") == "Cash"
+			)
 		if not cash_modes[mode]:
 			raise frappe.ValidationError(OFFLINE_NON_CASH)
 
@@ -181,9 +182,7 @@ def validate_offline_window(entry: dict) -> None:
 		flt(session.get("delivered_limit_hours")),
 		flt(outbox_settings.offline_time_limit_hours(entry.get("pos_profile"))),
 	)
-	deadline = get_datetime(anchor) + timedelta(
-		hours=effective, minutes=OFFLINE_TIME_GRACE_MINUTES
-	)
+	deadline = get_datetime(anchor) + timedelta(hours=effective, minutes=OFFLINE_TIME_GRACE_MINUTES)
 	if sale_time > deadline:
 		raise frappe.ValidationError(OFFLINE_TIME_LIMIT)
 
@@ -239,9 +238,7 @@ def offline_negative_stock_items(doc) -> list[dict]:
 			continue
 		seen.add(key)
 		bin_qty = flt(
-			frappe.db.get_value(
-				"Bin", {"item_code": row.item_code, "warehouse": warehouse}, "actual_qty"
-			)
+			frappe.db.get_value("Bin", {"item_code": row.item_code, "warehouse": warehouse}, "actual_qty")
 		)
 		projected = bin_qty - _unconsolidated_pos_qty(doc, row.item_code, warehouse)
 		if projected < 0:

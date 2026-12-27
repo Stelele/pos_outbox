@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { CLOCK_TOLERANCE_MS, OfflineClock } from "../../pos_outbox/public/js/pos_outbox/offline_clock.js";
+import {
+	CLOCK_TOLERANCE_MS,
+	OfflineClock,
+} from "../../pos_outbox/public/js/pos_outbox/offline_clock.js";
 
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -130,9 +133,9 @@ describe("OfflineClock", () => {
 	it("noteClock returns false only when the clock is set back beyond tolerance", () => {
 		const { clock, args } = anchoredClock();
 
-		expect(clock.noteClock({ nowMs: args.nowMs + 1000, monotonicMs: args.monotonicMs + 1000 })).toBe(
-			true
-		);
+		expect(
+			clock.noteClock({ nowMs: args.nowMs + 1000, monotonicMs: args.monotonicMs + 1000 })
+		).toBe(true);
 		expect(
 			clock.noteClock({
 				nowMs: args.nowMs + 1000 - 10 * MINUTE_MS,
@@ -285,7 +288,9 @@ describe("OfflineClock", () => {
 	it("day_end takes precedence over reached when both have passed", () => {
 		const { clock, args } = anchoredClock({
 			limit_hours: 1,
-			day_end: new Date(Date.parse("2026-12-26T10:00:00.000Z") + 30 * MINUTE_MS).toISOString(),
+			day_end: new Date(
+				Date.parse("2026-12-26T10:00:00.000Z") + 30 * MINUTE_MS
+			).toISOString(),
 		});
 		const later = {
 			nowMs: args.nowMs + 3 * HOUR_MS,
@@ -370,9 +375,12 @@ describe("OfflineClock", () => {
 
 		const expected = new Date(Date.parse(args.server_time) + elapsed).toISOString();
 		expect(sample.sale_time).toBe(expected);
-		expect(clock.saleTime({ nowMs: args.nowMs + elapsed, monotonicMs: args.monotonicMs + elapsed })).toBe(
-			expected
-		);
+		expect(
+			clock.saleTime({
+				nowMs: args.nowMs + elapsed,
+				monotonicMs: args.monotonicMs + elapsed,
+			})
+		).toBe(expected);
 	});
 
 	it("canonicalizes a naive day_end at ack so a timezone change does not shift the deadline", () => {
@@ -407,12 +415,12 @@ describe("OfflineClock", () => {
 			// Restoring on a machine with a different timezone keeps the absolute deadline.
 			const restored = new OfflineClock();
 			restored.restore(clock.serialize());
-			expect(restored.sample({ nowMs: localDayEnd.getTime(), monotonicMs: 2000 }).state).toBe(
-				"day_end"
-			);
-			expect(restored.sample({ nowMs: localDayEnd.getTime() - 1, monotonicMs: 3000 }).state).toBe(
-				"ok"
-			);
+			expect(
+				restored.sample({ nowMs: localDayEnd.getTime(), monotonicMs: 2000 }).state
+			).toBe("day_end");
+			expect(
+				restored.sample({ nowMs: localDayEnd.getTime() - 1, monotonicMs: 3000 }).state
+			).toBe("ok");
 		} finally {
 			if (originalTz === undefined) delete process.env.TZ;
 			else process.env.TZ = originalTz;
@@ -477,6 +485,8 @@ describe("OfflineClock", () => {
 			nowMs: 1_000_000 + 10 * MINUTE_MS,
 			monotonicMs: 5_000 + 10 * MINUTE_MS,
 		});
-		expect(sample.sale_time).toBe(new Date(localStart.getTime() + 10 * MINUTE_MS).toISOString());
+		expect(sample.sale_time).toBe(
+			new Date(localStart.getTime() + 10 * MINUTE_MS).toISOString()
+		);
 	});
 });

@@ -161,7 +161,11 @@ export class Outbox {
 			const request = tx.objectStore("meta").get(key);
 			request.onsuccess = () => {
 				const record = request.result;
-				setResult(record && Object.prototype.hasOwnProperty.call(record, "value") ? record.value : null);
+				setResult(
+					record && Object.prototype.hasOwnProperty.call(record, "value")
+						? record.value
+						: null
+				);
 			};
 		});
 	}

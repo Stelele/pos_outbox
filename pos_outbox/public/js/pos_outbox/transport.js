@@ -134,17 +134,17 @@ function normalizeCall(callArgs) {
 	delete forwarded.error;
 	delete forwarded.always;
 
-			return {
-			forwarded,
-			method,
-			docMethod,
-			args: forwarded.args ?? null,
-			opts: forwarded,
-			callback,
-			error,
-			always,
-		};
-	}
+	return {
+		forwarded,
+		method,
+		docMethod,
+		args: forwarded.args ?? null,
+		opts: forwarded,
+		callback,
+		error,
+		always,
+	};
+}
 
 function normalizeFailure(args) {
 	const first = args[0];
@@ -306,7 +306,11 @@ export function installTransport({
 			if (callDone) return;
 			callDone = true;
 			if (record) recordHealth("success");
-			if (sync && (data?.docs || data?.docinfo) && typeof frappe.model?.sync === "function") {
+			if (
+				sync &&
+				(data?.docs || data?.docinfo) &&
+				typeof frappe.model?.sync === "function"
+			) {
 				try {
 					frappe.model.sync(data);
 				} catch (err) {
@@ -545,7 +549,12 @@ export function installTransport({
 					let data;
 					if (responderCall.method === "run_doc_method") {
 						data = result;
-						if (provisional && data && typeof data === "object" && !Array.isArray(data)) {
+						if (
+							provisional &&
+							data &&
+							typeof data === "object" &&
+							!Array.isArray(data)
+						) {
 							data = { ...data, provisional: true };
 						}
 					} else {
