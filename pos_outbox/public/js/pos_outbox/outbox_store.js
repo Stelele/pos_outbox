@@ -156,6 +156,54 @@ export class Outbox {
 		});
 	}
 
+	async getMeta(key) {
+		return runTransaction(this._db, ["meta"], "readonly", undefined, (tx, setResult) => {
+			const request = tx.objectStore("meta").get(key);
+			request.onsuccess = () => {
+				const record = request.result;
+				setResult(
+					record && Object.prototype.hasOwnProperty.call(record, "value")
+						? record.value
+						: null
+				);
+			};
+		});
+	}
+
+	async setMeta(key, value) {
+		await runTransaction(this._db, ["meta"], "readwrite", undefined, (tx, setResult, fail) => {
+			try {
+				tx.objectStore("meta").put({ key, value });
+				setResult(undefined);
+			} catch (err) {
+				fail(err);
+			}
+		});
+	}
+
+	async deleteMeta(key) {
+		await runTransaction(this._db, ["meta"], "readwrite", undefined, (tx, setResult, fail) => {
+			try {
+				tx.objectStore("meta").delete(key);
+				setResult(undefined);
+			} catch (err) {
+				fail(err);
+			}
+		});
+	}
+
+	async getTillCopy() {
+		return this.getMeta("till_copy");
+	}
+
+	async saveTillCopy(copy) {
+		await this.setMeta("till_copy", copy ?? null);
+	}
+
+	async clearTillCopy() {
+		await this.deleteMeta("till_copy");
+	}
+
 	async commitSale({
 		payload,
 		user,
@@ -163,6 +211,7 @@ export class Outbox {
 		pos_profile,
 		mode = "online",
 		sale_time,
+		receipt = null,
 	} = {}) {
 		if (this._commitInFlight) throw new Error("commit_in_progress");
 		this._commitInFlight = true;
@@ -207,6 +256,7 @@ export class Outbox {
 								status: "pending",
 								created_at: new Date().toISOString(),
 							};
+							if (receipt && typeof receipt === "object") entry.receipt = receipt;
 
 							entriesStore.put(entry);
 							metaStore.put({ key: "next_seq", value: seq + 1 });
@@ -308,6 +358,33 @@ export class Outbox {
 			const request = tx.objectStore("entries").getAll();
 			request.onsuccess = () => setResult(request.result || []);
 		});
+	}
+
+	async incrementReprint(uuid) {
+		if (!uuid) throw new Error("outbox_entry_not_found");
+		return await runTransaction(
+			this._db,
+			["entries"],
+			"readwrite",
+			{ durability: "strict" },
+			(tx, setResult, fail) => {
+				const store = tx.objectStore("entries");
+				const request = store.get(uuid);
+				request.onerror = () => fail(request.error);
+				request.onsuccess = () => {
+					try {
+						const entry = request.result;
+						if (!entry) throw new Error("outbox_entry_not_found");
+						const count = (Number(entry.reprint_count) || 0) + 1;
+						entry.reprint_count = count;
+						store.put(entry);
+						setResult(count);
+					} catch (err) {
+						fail(err);
+					}
+				};
+			}
+		);
 	}
 
 	async getEntry(uuid) {
@@ -429,6 +506,114 @@ export class Outbox {
 			}
 		);
 		return record ? record.doc : null;
+	}
+
+	async importAll(input) {
+		let doc = input;
+		if (doc && typeof doc !== "string" && typeof doc.text === "function") {
+			try {
+				doc = await doc.text();
+			} catch {
+				throw new Error("invalid_export_file");
+			}
+		}
+		if (typeof doc === "string") {
+			try {
+				doc = JSON.parse(doc);
+			} catch {
+				throw new Error("invalid_export_file");
+			}
+		}
+		if (
+			!doc ||
+			typeof doc !== "object" ||
+			Array.isArray(doc) ||
+			doc.schema_version !== 1 ||
+			!Array.isArray(doc.entries)
+		) {
+			throw new Error("invalid_export_file");
+		}
+		const imported = doc.entries;
+		for (const entry of imported) {
+			if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+				throw new Error("invalid_export_file");
+			}
+			if (typeof entry.uuid !== "string" || !entry.uuid) {
+				throw new Error("invalid_export_file");
+			}
+			if (typeof entry.payload_hash !== "string" || !entry.payload_hash) {
+				throw new Error("invalid_export_file");
+			}
+			if (typeof entry.kind !== "string" || !entry.kind) {
+				throw new Error("invalid_export_file");
+			}
+			if (!entry.payload || typeof entry.payload !== "object") {
+				throw new Error("invalid_export_file");
+			}
+		}
+		return await runTransaction(
+			this._db,
+			["meta", "entries"],
+			"readwrite",
+			{ durability: "strict" },
+			(tx, setResult, fail) => {
+				const entriesStore = tx.objectStore("entries");
+				const metaStore = tx.objectStore("meta");
+				const allReq = entriesStore.getAll();
+				const seqReq = metaStore.get("next_seq");
+				let existing = null;
+				let seqRecord = null;
+				let ready = 0;
+				const proceed = () => {
+					ready += 1;
+					if (ready < 2) return;
+					try {
+						const existingByUuid = new Map();
+						for (const row of existing || []) {
+							if (row && row.uuid) existingByUuid.set(row.uuid, row);
+						}
+						let added = 0;
+						let skipped = 0;
+						const conflicts = [];
+						let maxSeq = null;
+						for (const entry of imported) {
+							const seq = Number(entry.seq);
+							if (Number.isFinite(seq)) {
+								const whole = Math.trunc(seq);
+								if (maxSeq === null || whole > maxSeq) maxSeq = whole;
+							}
+							const current = existingByUuid.get(entry.uuid);
+							if (current) {
+								if (current.payload_hash === entry.payload_hash) {
+									skipped += 1;
+								} else {
+									conflicts.push(entry.uuid);
+								}
+								continue;
+							}
+							entriesStore.put(entry);
+							existingByUuid.set(entry.uuid, entry);
+							added += 1;
+						}
+						if (maxSeq !== null) {
+							const nextSeq = Math.max(nextSeqOf(seqRecord), maxSeq + 1);
+							metaStore.put({ key: "next_seq", value: nextSeq });
+						}
+						setResult({ added, skipped, conflicts });
+					} catch (err) {
+						fail(err);
+					}
+				};
+				allReq.onsuccess = () => {
+					existing = allReq.result || [];
+					proceed();
+				};
+				seqReq.onsuccess = () => {
+					seqRecord = seqReq.result;
+					proceed();
+				};
+			}
+		);
 	}
 
 	async exportAll() {

@@ -77,6 +77,36 @@ describe("Outbox store", () => {
 		expect(pending.map((entry) => entry.seq)).toEqual([1, 2]);
 	});
 
+	it("commitSale stores an optional receipt snapshot on the entry", async () => {
+		const { outbox } = await freshOutbox();
+		const receipt = {
+			customer: "CUST-1",
+			items: [{ item_name: "Tea", qty: 1 }],
+			grand_total: 10,
+		};
+		const offline = await outbox.commitSale(sale({ mode: "offline", receipt }));
+		expect(offline.receipt).toEqual(receipt);
+		const [stored] = await outbox.pending();
+		expect(stored.receipt).toEqual(receipt);
+
+		const online = await outbox.commitSale(sale({ sale_time: "2026-12-19 10:01:00" }));
+		expect("receipt" in online).toBe(false);
+	});
+
+	it("incrementReprint increments and persists across reload", async () => {
+		const { outbox, name } = await freshOutbox();
+		const entry = await outbox.commitSale(sale({ mode: "offline", receipt: { a: 1 } }));
+		expect(entry.reprint_count).toBeUndefined();
+		expect(await outbox.incrementReprint(entry.uuid)).toBe(1);
+		expect(await outbox.incrementReprint(entry.uuid)).toBe(2);
+		expect((await outbox.getEntry(entry.uuid)).reprint_count).toBe(2);
+
+		const other = await openOutbox(name);
+		openHandles.push(other);
+		expect((await other.getEntry(entry.uuid)).reprint_count).toBe(2);
+		await expect(outbox.incrementReprint("missing-uuid")).rejects.toThrow();
+	});
+
 	it("commitSale stores the canonical payload hash matching Python", async () => {
 		const { outbox } = await freshOutbox();
 		const payload = { a: 1, b: [{ x: 1.5, y: "z" }] };
@@ -328,6 +358,121 @@ describe("Outbox store", () => {
 		const other = await openOutbox(name);
 		openHandles.push(other);
 		expect(await other.loadCart()).toEqual(cart);
+	});
+
+	it("setMeta/getMeta/deleteMeta round-trip without disturbing device or next_seq", async () => {
+		const { outbox, name } = await freshOutbox();
+		expect(await outbox.getMeta("offline_clock")).toBeNull();
+		expect(await outbox.getMeta("device")).toBeNull();
+
+		const clockState = {
+			anchor_server_iso: "2026-12-26T10:00:00.000Z",
+			anchor_wall_ms: 1_000_000,
+			anchor_monotonic_ms: 5_000,
+			highest_seen_wall_ms: 1_000_000,
+			limit_hours: 4,
+			day_end_iso: "2026-12-26T22:00:00.000Z",
+			tampered: false,
+			tamper_reported: false,
+		};
+		await outbox.setMeta("offline_clock", clockState);
+		expect(await outbox.getMeta("offline_clock")).toEqual(clockState);
+
+		const other = await openOutbox(name);
+		openHandles.push(other);
+		expect(await other.getMeta("offline_clock")).toEqual(clockState);
+
+		await outbox.setMeta("till_copy_stamp", "stamp-1");
+		await outbox.setMeta("zero", 0);
+		await outbox.setMeta("flag", false);
+		expect(await outbox.getMeta("till_copy_stamp")).toBe("stamp-1");
+		expect(await outbox.getMeta("zero")).toBe(0);
+		expect(await outbox.getMeta("flag")).toBe(false);
+
+		// Device and next_seq records are untouched by meta helpers.
+		expect(await outbox.getDevice()).toEqual({
+			uuid: "dev-1",
+			code: "T1",
+			secret: "secret-1",
+		});
+		const first = await outbox.commitSale(sale());
+		expect(first.seq).toBe(1);
+
+		await outbox.deleteMeta("offline_clock");
+		expect(await outbox.getMeta("offline_clock")).toBeNull();
+		expect(await outbox.getMeta("till_copy_stamp")).toBe("stamp-1");
+		await outbox.deleteMeta("never-existed");
+
+		expect(await outbox.getDevice()).toEqual({
+			uuid: "dev-1",
+			code: "T1",
+			secret: "secret-1",
+		});
+		const second = await outbox.commitSale(sale({ sale_time: "2026-12-19 10:01:00" }));
+		expect(second.seq).toBe(2);
+	});
+
+	it("saveTillCopy/getTillCopy/clearTillCopy round-trip in meta", async () => {
+		const { outbox, name } = await freshOutbox();
+		expect(await outbox.getTillCopy()).toBeNull();
+
+		const tillCopy = {
+			schema: 1,
+			captured_at: "2026-12-26T10:00:00.000Z",
+			stamp: {
+				app_build: "0.0.1",
+				pos_asset_hash: "/assets/erpnext/dist/js/point-of-sale.bundle.ABC.js",
+				outbox_asset_hash: "/assets/pos_outbox/dist/js/pos_outbox.bundle.XYZ.js",
+			},
+			pos_profile: "Main POS",
+			profile: { company: "_Test Company" },
+			items: [],
+			stock: { "Stores - _TC": { ITEM: 3 } },
+		};
+		await outbox.saveTillCopy(tillCopy);
+		expect(await outbox.getTillCopy()).toEqual(tillCopy);
+		expect(await outbox.getMeta("till_copy")).toEqual(tillCopy);
+
+		const other = await openOutbox(name);
+		openHandles.push(other);
+		expect(await other.getTillCopy()).toEqual(tillCopy);
+
+		// Till copy lives in meta only; entries and device stay untouched.
+		expect(await outbox.getDevice()).toEqual({
+			uuid: "dev-1",
+			code: "T1",
+			secret: "secret-1",
+		});
+		expect(await outbox.pending()).toEqual([]);
+
+		await outbox.clearTillCopy();
+		expect(await outbox.getTillCopy()).toBeNull();
+		expect(await other.getTillCopy()).toBeNull();
+		expect(await outbox.getMeta("till_copy")).toBeNull();
+
+		const entry = await outbox.commitSale(sale());
+		expect(entry.seq).toBe(1);
+		expect(await outbox.getTillCopy()).toBeNull();
+	});
+
+	it("clearTillCopy preserves pending outbox entries and next_seq", async () => {
+		const { outbox } = await freshOutbox();
+		const first = await outbox.commitSale(sale());
+		await outbox.saveTillCopy({
+			schema: 1,
+			captured_at: "2026-12-26T10:00:00.000Z",
+			stamp: { app_build: "0.0.1", pos_asset_hash: "", outbox_asset_hash: "" },
+			pos_profile: "Main POS",
+		});
+
+		await outbox.clearTillCopy();
+
+		expect(await outbox.getTillCopy()).toBeNull();
+		expect(await outbox.getMeta("till_copy")).toBeNull();
+		const pending = await outbox.pending();
+		expect(pending.map((entry) => entry.uuid)).toEqual([first.uuid]);
+		const second = await outbox.commitSale(sale({ sale_time: "2026-12-19 10:01:00" }));
+		expect(second.seq).toBe(2);
 	});
 
 	it("exportAll returns a JSON Blob of all entries", async () => {

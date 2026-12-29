@@ -3,6 +3,8 @@
 import frappe
 
 from pos_outbox import __version__
+from pos_outbox import settings as outbox_settings
+from pos_outbox.api.till_copy import till_copy_stamp
 
 MIN_BUILD = "0.0.1"
 
@@ -14,6 +16,8 @@ def get_till_config() -> dict:
 		"outbox_mode": frappe.db.get_single_value("POS Settings", "outbox_mode") or "Off",
 		"build": __version__,
 		"min_build": MIN_BUILD,
+		"till_copy_stamp": till_copy_stamp(),
+		"offline_time_limit_hours": outbox_settings.offline_time_limit_hours(),
 	}
 
 

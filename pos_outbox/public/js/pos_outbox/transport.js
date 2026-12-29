@@ -134,7 +134,16 @@ function normalizeCall(callArgs) {
 	delete forwarded.error;
 	delete forwarded.always;
 
-	return { forwarded, method, docMethod, callback, error, always };
+	return {
+		forwarded,
+		method,
+		docMethod,
+		args: forwarded.args ?? null,
+		opts: forwarded,
+		callback,
+		error,
+		always,
+	};
 }
 
 function normalizeFailure(args) {
@@ -193,10 +202,36 @@ export function installTransport({
 	isActive,
 	readAllowList,
 	timeouts = DEFAULT_TIMEOUTS,
+	offlineResponder = null,
 }) {
 	const originalCall = frappe.call;
 	const allow = normalizeAllowList(readAllowList);
 	const timeoutConfig = { ...DEFAULT_TIMEOUTS, ...(timeouts ?? {}) };
+
+	function handledByResponder(call) {
+		if (
+			!offlineResponder ||
+			typeof offlineResponder.handles !== "function" ||
+			typeof offlineResponder.respond !== "function"
+		) {
+			return false;
+		}
+		try {
+			return Boolean(offlineResponder.handles(call));
+		} catch {
+			return false;
+		}
+	}
+
+	function responderHasCopy() {
+		if (!offlineResponder) return false;
+		if (typeof offlineResponder.hasCopy !== "function") return true;
+		try {
+			return Boolean(offlineResponder.hasCopy());
+		} catch {
+			return false;
+		}
+	}
 
 	function recordHealth(kind) {
 		if (!health || typeof health.record !== "function") return;
@@ -242,7 +277,9 @@ export function installTransport({
 	}
 
 	function executeCall(callArgs) {
-		const { forwarded, method, docMethod, callback, error, always } = normalizeCall(callArgs);
+		const { forwarded, method, docMethod, args, opts, callback, error, always } =
+			normalizeCall(callArgs);
+		const responderCall = { method, docMethod, args, opts };
 		const retryable = isAllowListed(allow, method, docMethod);
 		const timeoutMs = timeoutClassFor(method, docMethod, allow, timeoutConfig);
 		// Hold the server-call counter across retry gaps too, so
@@ -265,10 +302,21 @@ export function installTransport({
 		// Callback-style callers never observe finalPromise; mark rejections handled.
 		finalPromise.catch(() => {});
 
-		const settleSuccess = (data, responseText) => {
+		const settleSuccess = (data, responseText, { record = true, sync = false } = {}) => {
 			if (callDone) return;
 			callDone = true;
-			recordHealth("success");
+			if (record) recordHealth("success");
+			if (
+				sync &&
+				(data?.docs || data?.docinfo) &&
+				typeof frappe.model?.sync === "function"
+			) {
+				try {
+					frappe.model.sync(data);
+				} catch (err) {
+					console.error(err);
+				}
+			}
 			invokeSafely(callback, [data, responseText]);
 			invokeSafely(always, [data]);
 			releaseServerCall();
@@ -295,6 +343,15 @@ export function installTransport({
 					retryTimer = null;
 					startAttempt();
 				}, retryDelay(index));
+				return;
+			}
+			if (
+				kind === "connectivity" &&
+				ITEM_METHODS.has(method) &&
+				handledByResponder(responderCall) &&
+				responderHasCopy()
+			) {
+				localRespond(true);
 				return;
 			}
 			settleFailure(failure);
@@ -483,6 +540,71 @@ export function installTransport({
 				return facade;
 			},
 		};
+
+		const localRespond = (provisional) => {
+			Promise.resolve()
+				.then(() => offlineResponder.respond(responderCall))
+				.then((result) => {
+					if (callDone || cancelled) return;
+					let data;
+					if (responderCall.method === "run_doc_method") {
+						data = result;
+						if (
+							provisional &&
+							data &&
+							typeof data === "object" &&
+							!Array.isArray(data)
+						) {
+							data = { ...data, provisional: true };
+						}
+					} else {
+						let message = result;
+						if (
+							provisional &&
+							message &&
+							typeof message === "object" &&
+							!Array.isArray(message)
+						) {
+							message = { ...message, provisional: true };
+						}
+						data = { message };
+					}
+					settleSuccess(data, JSON.stringify(data ?? {}), {
+						record: false,
+						sync: true,
+					});
+				})
+				.catch((err) => {
+					if (callDone || cancelled) return;
+					const excType = err?.exc_type || "ValidationError";
+					const message = err?.message || String(err);
+					settleFailure({
+						status: 417,
+						exc_type: excType,
+						message,
+						responseText: JSON.stringify({
+							exc_type: excType,
+							exception: message,
+							message,
+						}),
+					});
+				});
+		};
+
+		if (health?.state === "offline") {
+			if (handledByResponder(responderCall)) {
+				localRespond(false);
+				return facade;
+			}
+			const message = `This action needs internet — ${method} is not available offline.`;
+			settleFailure({
+				status: 0,
+				exc_type: "OfflineUnsupported",
+				message,
+				responseText: JSON.stringify({ exc_type: "OfflineUnsupported", message }),
+			});
+			return facade;
+		}
 
 		startAttempt();
 		return facade;

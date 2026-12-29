@@ -257,3 +257,19 @@ def add_note(warning: str, note: str) -> dict:
 	# Commit the note resolution (design §5.10).
 	frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
 	return {"status": "noted", "warning": warning}
+
+
+@frappe.whitelist(methods=["POST"])
+def free_device_slot(device: str, note: str | None = None) -> dict:
+	"""Release a till's offline device slot so another till can take it over."""
+	_require_manager()
+	if not device or not frappe.db.exists("POS Till Device", device):
+		frappe.throw(f"POS Till Device not found: {device}")
+	frappe.db.set_value(
+		"POS Till Device",
+		device,
+		{"offline_slot": 0, "slot_granted_at": None},
+	)
+	# Commit the slot release so the freed slot survives the next heartbeat.
+	frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
+	return {"device": device, "offline_slot": False}

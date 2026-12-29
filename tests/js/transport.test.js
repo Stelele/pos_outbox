@@ -146,16 +146,28 @@ function createHealth() {
 	return { health, records };
 }
 
-function setup({ online = true, active = true, allowList = READ_ALLOW_LIST, timeouts } = {}) {
+function setup({
+	online = true,
+	active = true,
+	allowList = READ_ALLOW_LIST,
+	timeouts,
+	offlineResponder = null,
+	offline = false,
+} = {}) {
 	const fake = createFakeFrappe({ online });
 	const original = fake.frappe.call;
 	const { health, records } = createHealth();
+	if (offline) {
+		for (let i = 0; i < 3; i += 1) health.record("connectivity");
+		records.length = 0;
+	}
 	const state = { active };
 	const uninstall = installTransport({
 		frappe: fake.frappe,
 		health,
 		isActive: () => state.active,
 		readAllowList: allowList,
+		offlineResponder,
 		...(timeouts ? { timeouts } : {}),
 	});
 	return { ...fake, original, health, records, state, uninstall };
@@ -524,5 +536,250 @@ describe("installTransport", () => {
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(calls).toHaveLength(1);
 		await expect(Promise.resolve(promise)).rejects.toMatchObject({ aborted: true });
+	});
+
+	it("offline + handled call answers locally without calling the server", async () => {
+		const responder = {
+			handles: vi.fn(() => true),
+			respond: vi.fn(async () => ({ items: [{ item_code: "ITEM-1" }] })),
+		};
+		const { frappe, calls, records, health } = setup({
+			offline: true,
+			offlineResponder: responder,
+		});
+		const callback = vi.fn();
+		const error = vi.fn();
+		const always = vi.fn();
+
+		const promise = frappe.call({
+			method: "erpnext.selling.page.point_of_sale.point_of_sale.get_items",
+			args: { start: 0, search_term: "tea" },
+			callback,
+			error,
+			always,
+		});
+
+		await expect(Promise.resolve(promise)).resolves.toEqual({
+			message: { items: [{ item_code: "ITEM-1" }] },
+		});
+		expect(calls).toHaveLength(0);
+		expect(responder.handles).toHaveBeenCalledWith(
+			expect.objectContaining({
+				method: "erpnext.selling.page.point_of_sale.point_of_sale.get_items",
+				args: { start: 0, search_term: "tea" },
+			})
+		);
+		expect(responder.respond).toHaveBeenCalledTimes(1);
+		expect(callback).toHaveBeenCalledTimes(1);
+		expect(callback.mock.calls[0][0]).toEqual({
+			message: { items: [{ item_code: "ITEM-1" }] },
+		});
+		expect(error).not.toHaveBeenCalled();
+		expect(always).toHaveBeenCalledTimes(1);
+		expect(records).toEqual([]);
+		expect(health.state).toBe("offline");
+	});
+
+	it("offline + unhandled call fails with OfflineUnsupported without retries", async () => {
+		const responder = { handles: vi.fn(() => false), respond: vi.fn() };
+		const { frappe, calls, records } = setup({ offline: true, offlineResponder: responder });
+		const error = vi.fn();
+		const always = vi.fn();
+
+		const promise = frappe.call({
+			method: "frappe.client.insert",
+			args: { doc: {} },
+			error,
+			always,
+		});
+
+		await expect(Promise.resolve(promise)).rejects.toMatchObject({
+			status: 0,
+			exc_type: "OfflineUnsupported",
+			message: "This action needs internet — frappe.client.insert is not available offline.",
+		});
+		expect(calls).toHaveLength(0);
+		expect(responder.respond).not.toHaveBeenCalled();
+		expect(error).toHaveBeenCalledTimes(1);
+		expect(error.mock.calls[0][0]).toMatchObject({
+			status: 0,
+			exc_type: "OfflineUnsupported",
+			message: "This action needs internet — frappe.client.insert is not available offline.",
+		});
+		expect(always).toHaveBeenCalledTimes(1);
+		expect(records).toEqual([]);
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(calls).toHaveLength(0);
+	});
+
+	it("offline + handled call that refuses settles a ValidationError without health records", async () => {
+		const responder = {
+			handles: vi.fn(() => true),
+			respond: vi.fn(async () => {
+				const err = new Error(
+					"New customers need internet — use an existing customer or wait."
+				);
+				err.exc_type = "ValidationError";
+				throw err;
+			}),
+		};
+		const { frappe, calls, records } = setup({ offline: true, offlineResponder: responder });
+		const error = vi.fn();
+		const always = vi.fn();
+
+		const promise = frappe.call({
+			method: "erpnext.accounts.party.get_party_details",
+			args: { party: "NEW" },
+			error,
+			always,
+		});
+
+		await expect(Promise.resolve(promise)).rejects.toMatchObject({
+			exc_type: "ValidationError",
+			message: "New customers need internet — use an existing customer or wait.",
+		});
+		expect(calls).toHaveLength(0);
+		expect(error).toHaveBeenCalledTimes(1);
+		expect(always).toHaveBeenCalledTimes(1);
+		expect(records).toEqual([]);
+	});
+
+	it("slow + item read falls back to provisional responder result on final connectivity failure", async () => {
+		vi.spyOn(Math, "random").mockReturnValue(0.5);
+		const responder = {
+			handles: vi.fn(() => true),
+			hasCopy: vi.fn(() => true),
+			respond: vi.fn(async () => ({ price_list_rate: 10, rate: 10 })),
+		};
+		const { frappe, calls, records } = setup({ offlineResponder: responder });
+		const callback = vi.fn();
+		const error = vi.fn();
+		const always = vi.fn();
+
+		const promise = frappe.call({
+			method: "erpnext.stock.get_item_details.get_item_details",
+			args: { ctx: { item_code: "ITEM-1" }, doc: {} },
+			callback,
+			error,
+			always,
+		});
+
+		calls[0].fail({ status: 0, responseText: "" });
+		await vi.advanceTimersByTimeAsync(250);
+		calls[1].fail({ status: 0, responseText: "" });
+		await vi.advanceTimersByTimeAsync(500);
+		calls[2].fail({ status: 0, responseText: "" });
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(calls).toHaveLength(4);
+		expect(responder.respond).not.toHaveBeenCalled();
+
+		calls[3].fail({ status: 0, responseText: "" });
+		await expect(Promise.resolve(promise)).resolves.toEqual({
+			message: {
+				price_list_rate: 10,
+				rate: 10,
+				provisional: true,
+			},
+		});
+		expect(responder.respond).toHaveBeenCalledTimes(1);
+		expect(callback).toHaveBeenCalledTimes(1);
+		expect(callback.mock.calls[0][0]).toMatchObject({
+			message: { provisional: true },
+		});
+		expect(error).not.toHaveBeenCalled();
+		expect(always).toHaveBeenCalledTimes(1);
+		expect(records).toEqual(["connectivity", "connectivity", "connectivity", "connectivity"]);
+	});
+
+	it("slow + non-item read does not fall back to the responder", async () => {
+		vi.spyOn(Math, "random").mockReturnValue(0.5);
+		const responder = {
+			handles: vi.fn(() => true),
+			hasCopy: vi.fn(() => true),
+			respond: vi.fn(async () => ({ message: "should not be used" })),
+		};
+		const { frappe, calls } = setup({ offlineResponder: responder });
+		const error = vi.fn();
+		const always = vi.fn();
+
+		const promise = frappe.call({
+			method: "frappe.client.get",
+			args: { doctype: "Item" },
+			error,
+			always,
+		});
+
+		calls[0].fail({ status: 0, responseText: "" });
+		await vi.advanceTimersByTimeAsync(250);
+		calls[1].fail({ status: 0, responseText: "" });
+		await vi.advanceTimersByTimeAsync(500);
+		calls[2].fail({ status: 0, responseText: "" });
+		await vi.advanceTimersByTimeAsync(1000);
+		calls[3].fail({ status: 0, responseText: "" });
+
+		await expect(Promise.resolve(promise)).rejects.toMatchObject({ status: 0 });
+		expect(responder.respond).not.toHaveBeenCalled();
+		expect(error).toHaveBeenCalledTimes(1);
+		expect(always).toHaveBeenCalledTimes(1);
+	});
+
+	it("item read does not fall back when no till copy exists", async () => {
+		vi.spyOn(Math, "random").mockReturnValue(0.5);
+		const responder = {
+			handles: vi.fn(() => true),
+			hasCopy: vi.fn(() => false),
+			respond: vi.fn(),
+		};
+		const { frappe, calls } = setup({ offlineResponder: responder });
+		const error = vi.fn();
+
+		const promise = frappe.call({
+			method: "erpnext.accounts.doctype.pos_invoice.pos_invoice.get_stock_availability",
+			args: { item_code: "ITEM-1", warehouse: "W" },
+			error,
+		});
+
+		calls[0].fail({ status: 0, responseText: "" });
+		await vi.advanceTimersByTimeAsync(250);
+		calls[1].fail({ status: 0, responseText: "" });
+		await vi.advanceTimersByTimeAsync(500);
+		calls[2].fail({ status: 0, responseText: "" });
+		await vi.advanceTimersByTimeAsync(1000);
+		calls[3].fail({ status: 0, responseText: "" });
+
+		await expect(Promise.resolve(promise)).rejects.toMatchObject({ status: 0 });
+		expect(responder.respond).not.toHaveBeenCalled();
+		expect(error).toHaveBeenCalledTimes(1);
+	});
+
+	it("a responder result containing docs triggers frappe.model.sync once before callbacks", async () => {
+		const order = [];
+		const doc = { doctype: "POS Invoice", name: "POS-INV-0001" };
+		const responder = {
+			handles: vi.fn(() => true),
+			respond: vi.fn(async () => ({
+				docs: [doc],
+				message: { print_format: "POS Invoice" },
+			})),
+		};
+		const { frappe, calls } = setup({ offline: true, offlineResponder: responder });
+		frappe.model = { sync: vi.fn((data) => order.push(["sync", data])) };
+		const callback = vi.fn((data) => order.push(["callback", data.docs[0]]));
+		const always = vi.fn(() => order.push(["always"]));
+
+		const promise = frappe.call({
+			doc: doc,
+			method: "set_missing_values",
+			args: {},
+			callback,
+			always,
+		});
+
+		const result = await Promise.resolve(promise);
+		expect(result.docs[0]).toBe(doc);
+		expect(calls).toHaveLength(0);
+		expect(frappe.model.sync).toHaveBeenCalledTimes(1);
+		expect(frappe.model.sync).toHaveBeenCalledWith(result);
+		expect(order).toEqual([["sync", result], ["callback", doc], ["always"]]);
 	});
 });

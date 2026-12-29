@@ -131,6 +131,52 @@ function buildPayload(doc) {
 	return payload;
 }
 
+function numberOr(value, fallback = 0) {
+	const parsed = Number(value);
+	return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+export function buildReceipt(doc, user = null) {
+	const items = (doc.items || []).map((row) => ({
+		item_name: row.item_name || row.item_code || "",
+		qty: numberOr(row.qty),
+		uom: row.uom || row.stock_uom || "",
+		rate: numberOr(row.rate),
+		amount: numberOr(row.amount, numberOr(row.qty) * numberOr(row.rate)),
+	}));
+	const taxes = (doc.taxes || []).map((row) => ({
+		description: row.description || row.account_head || "",
+		tax_amount: numberOr(row.tax_amount),
+	}));
+	const payments = (doc.payments || [])
+		.filter((row) => row && row.mode_of_payment)
+		.map((row) => ({
+			mode_of_payment: row.mode_of_payment,
+			amount: numberOr(row.amount),
+		}));
+	const paid_total = payments.reduce((sum, row) => sum + row.amount, 0);
+	const grand_total = numberOr(doc.grand_total, numberOr(doc.total));
+	const rounded_total =
+		doc.rounded_total !== undefined && doc.rounded_total !== null && doc.rounded_total !== ""
+			? numberOr(doc.rounded_total, grand_total)
+			: grand_total;
+	return {
+		customer: doc.customer || null,
+		customer_name: doc.customer_name || null,
+		cashier: doc.cashier || user || null,
+		pos_profile: doc.pos_profile || null,
+		items,
+		taxes,
+		total: numberOr(doc.total, grand_total),
+		grand_total,
+		rounded_total,
+		rounding_adjustment: numberOr(doc.rounding_adjustment),
+		payments,
+		paid_total,
+		change: Math.max(0, paid_total - grand_total),
+	};
+}
+
 function restoreDoc(frm, snapshot) {
 	if (!frm || !frm.doc || !snapshot) return false;
 	const target = frm.doc;
@@ -292,7 +338,7 @@ export function installPosHooks(proto, deps = {}) {
 	}
 
 	const ui = makeTranslator(getFrappe);
-	const runtime = deps.state || {};
+	const runtime = deps.runtime || deps.state || {};
 	const cartGuard = deps.cartGuard;
 	const outbox = deps.outbox;
 	const sender = deps.sender;
@@ -510,6 +556,186 @@ export function installPosHooks(proto, deps = {}) {
 		}
 	}
 
+	function isOfflineSale() {
+		try {
+			return Boolean(deps.isOfflineSale?.());
+		} catch (error) {
+			console.error("[pos_outbox] isOfflineSale failed", error);
+			return false;
+		}
+	}
+
+	function offlineTillCopy() {
+		const copy = typeof deps.tillCopy === "function" ? deps.tillCopy() : deps.tillCopy;
+		return copy && typeof copy === "object" ? copy : null;
+	}
+
+	function isCashOnlyOffline(copy, doc) {
+		const modes = copy?.profile?.payment_modes || [];
+		const cashModes = new Set(
+			modes
+				.filter((row) => row && row.type === "Cash" && row.mode_of_payment)
+				.map((row) => row.mode_of_payment)
+		);
+		for (const row of doc.payments || []) {
+			if (!row) continue;
+			const amount = Number(row.amount) || 0;
+			if (Math.abs(amount) <= 0.000000001) continue;
+			if (!row.mode_of_payment || !cashModes.has(row.mode_of_payment)) return false;
+		}
+		return true;
+	}
+
+	function offlineDisabledReason(doc, copy) {
+		if (
+			Number(doc.loyalty_points) > 0 ||
+			Number(doc.loyalty_amount) > 0 ||
+			Number(doc.redeem_loyalty_points) > 0
+		) {
+			return "Loyalty points need internet — remove them or wait.";
+		}
+		if (doc.coupon_code) return "Coupon codes need internet — remove the coupon or wait.";
+		for (const row of doc.items || []) {
+			if (!row) continue;
+			if (
+				row.serial_no ||
+				row.batch_no ||
+				row.serial_and_batch_bundle ||
+				(row.use_serial_batch_fields && (row.has_batch_no || row.has_serial_no))
+			) {
+				return MSG.SERIAL_BATCH_OFFLINE;
+			}
+		}
+		const customers = Array.isArray(copy?.customers) ? copy.customers : [];
+		const known = new Set(
+			customers.map((row) => (typeof row === "string" ? row : row?.name)).filter(Boolean)
+		);
+		if (!doc.customer || !known.has(doc.customer)) return MSG.NEW_CUSTOMER_OFFLINE;
+		return null;
+	}
+
+	async function submitOfflineViaOutbox(ctrl) {
+		const f = getFrappe();
+		const frm = ctrl.frm;
+		const doc = frm.doc;
+		const release = () => {
+			ctrl.__outboxSubmitting = false;
+			try {
+				deps.chip?.refresh?.();
+			} catch {
+				// Chip refresh is best effort.
+			}
+		};
+		const block = (message) => {
+			ui.msgprint({ title: "No internet", message, indicator: "red" });
+			release();
+		};
+
+		const copy = offlineTillCopy();
+		if (!copy) {
+			block(MSG.REFUSED_OFFLINE);
+			return;
+		}
+		if (!isCashOnlyOffline(copy, doc)) {
+			block(MSG.OFFLINE_CARD_BLOCK);
+			return;
+		}
+		const disabled = offlineDisabledReason(doc, copy);
+		if (disabled) {
+			block(disabled);
+			return;
+		}
+
+		let clock = null;
+		try {
+			clock = deps.offlineClock?.sample?.() || null;
+		} catch (error) {
+			console.error("[pos_outbox] offline clock sample failed", error);
+		}
+		if (!clock || clock.state === "no_anchor") {
+			block(MSG.REFUSED_OFFLINE);
+			return;
+		}
+		if (clock.state === "tampered") {
+			block(MSG.OFFLINE_CLOCK_TAMPERED);
+			return;
+		}
+		if (clock.state === "day_end") {
+			block(MSG.OFFLINE_DAY_END);
+			return;
+		}
+		if (clock.state === "reached") {
+			if (!runtime.offlineGraceCart) {
+				block(MSG.OFFLINE_TOO_LONG);
+				return;
+			}
+			runtime.offlineGraceCart = false;
+		} else if (clock.state === "ok") {
+			runtime.offlineGraceCart = false;
+		}
+
+		const payload = buildPayload(doc);
+		const receipt = buildReceipt(doc, f.session?.user);
+		let entry;
+		try {
+			entry = await outbox.commitSale({
+				payload,
+				receipt,
+				user: f.session?.user,
+				opening_entry: ctrl.pos_opening || null,
+				pos_profile: ctrl.pos_profile || doc.pos_profile,
+				mode: "offline",
+				sale_time:
+					clock.sale_time || f.datetime?.now_datetime?.() || new Date().toISOString(),
+			});
+		} catch (error) {
+			console.error("[pos_outbox] offline commit failed", error);
+			ui.hideModal();
+			ui.showAlert(
+				translate("Sale not recorded — {0}", [error?.message || String(error)]),
+				"red",
+				12
+			);
+			release();
+			return;
+		}
+		ctrl.__outboxCurrent = entry;
+		runtime.offlineGraceCart = false;
+
+		try {
+			await deps.printTillReceipt?.(entry, copy);
+		} catch (error) {
+			console.error("[pos_outbox] till receipt print failed", error);
+		}
+		try {
+			await deps.onOfflineSaleCommitted?.(entry);
+		} catch (error) {
+			console.error("[pos_outbox] offline post-commit failed", error);
+		}
+
+		ui.showAlert(
+			translate(
+				"Offline sale recorded — till receipt {0}. Give this receipt; it syncs when internet returns.",
+				[entry?.till_receipt_no || ""]
+			),
+			"green",
+			12
+		);
+		try {
+			await deps.chip?.refresh?.();
+		} catch {
+			// Chip refresh is best effort.
+		}
+		try {
+			ui.hideModal();
+			ctrl.toggle_components?.(false);
+			ctrl.make_new_invoice?.();
+		} catch (error) {
+			console.error("[pos_outbox] new invoice after offline sale failed", error);
+		}
+		release();
+	}
+
 	async function submitViaOutbox(ctrl) {
 		const state = runtime;
 		const f = getFrappe();
@@ -575,6 +801,11 @@ export function installPosHooks(proto, deps = {}) {
 				: true;
 			if (!mandatoryOk) {
 				ctrl.__outboxSubmitting = false;
+				return;
+			}
+
+			if (isOfflineSale()) {
+				await submitOfflineViaOutbox(ctrl);
 				return;
 			}
 

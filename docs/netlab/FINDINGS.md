@@ -202,3 +202,121 @@ final bundle.
 bad-link basket takes minutes. The two completed baskets (#0 and #1) both reconciled **OK**
 (`ACC-PSINV-2026-00196` and `ACC-PSINV-2026-00197`: exact items, quantities and totals). The
 remaining 28 baskets were not run, so the 30-basket day soak is not a passed result.
+
+## With pos_outbox 1b (2026-12-27)
+
+Release 1b acceptance on `posnet.localhost` at `0b4f025` with the bundle built by
+`bench build --app pos_outbox`: POS Settings `outbox_mode = Safe + offline selling`,
+`invoice_type = POS Invoice`, Stock Settings `allow_negative_stock = 1`, Till 1 POS Profile
+`auto_add_item_to_cart = 0`, one offline slot and a short configured offline time limit for the
+runtime scenarios.
+
+### Offline acceptance — `offline_acceptance.mjs`
+
+Both browsers passed 12/12 with the seed written to each summary JSON (runs are replayable).
+Firefox ran with seed **12345** after `0b4f025`; the final Chrome rerun on `89c7758` used seed
+**929014796** (`runs/offline-acceptance-chrome/`). Each scenario launches a fresh browser, drives
+the real POS through the fault proxy and reconciles the UI outcome against POS Outbox Entry, POS
+Invoice and device session rows in the database.
+
+| Scenario | Chrome | Firefox | Reconciled result (both browsers) |
+|---|---|---|---|
+| 1 three offline sales incl. New Order | OK | OK | 3 cash sales offline, till receipts `T…-000001`–`T…-000003`, 3 server entries accepted (seq 1–3), exactly 3 POS Invoices, no duplicates; expected `negative_stock` warnings |
+| 2a crash after server commit | OK | OK | reload before ack: exactly 1 invoice, no duplicate |
+| 2b crash before print | OK | OK | entry survived IndexedDB write, receipt reprinted (`reprint_count` 1), exactly 1 invoice |
+| 2c crash after print | OK | OK | strict durability kept the entry; synced once, exactly 1 invoice |
+| 3 offline card blocked | OK | OK | exact message `Card and EcoCash need internet — take cash or wait.`, 0 local entries |
+| 4 time limit stop | OK | OK | first queued sale synced; selling stopped with `Offline too long — connect the hotspot to continue.`, then drained once |
+| 5 sleep does not stretch limit | OK | OK | mid-run `Offline — 30 min left. Keep selling.` with 30 min left after a 1 h wall-clock jump; limit reached |
+| 6 clock set back | OK | OK | chip `Till clock was changed — connect the hotspot to continue.`, tamper state persisted, one deduped `clock_tamper` warning, offline sale refused |
+| 7 slot gating | OK | OK | A slot 1; B online-only + `device_extra` 1; C takeover 1; A released; D persist denied → slot 0 and persisted 0 |
+| 8 till copy stamp | OK | OK | tampered copy discarded, offline selling unavailable, outbox untouched; sale later synced once |
+| 9 export/import | OK | OK | 2 exported, server accepted 2, replay accepted 2, fresh browser 2 entries, exactly 2 invoices |
+| 11 upgrade with 50 waiting | OK | OK | 50 pending before upgrade/reload → 50 server entries → 50 invoices, exactly once |
+| **Tally** | **12/12 OK** | **12/12 OK** | Chrome seed 929014796; Firefox seed 12345 |
+
+Scenario numbering skips 10 because the Firefox lockdown trial is run separately below.
+
+Firefox headless note: `window.print()` blocks a headless Firefox without a print target, so the
+harness sets `print.always_print_silent: true` in `pos-netlab/lib.mjs` for Firefox.
+
+### Existing 1a acceptance after 1b
+
+`outbox_acceptance.mjs`:
+
+| Browser | Tally | Note |
+|---|---|---|
+| Chrome | **13/13 OK** | all scenarios reconciled |
+| Firefox | **13/13 OK** | clean rerun |
+
+First Firefox pass was 12/13: `session-expired-with-pending-sale` failed after 65 s because the
+harness re-login `POST /api/method/login` returned 500 (server logged `Form Dict {'usr':
+'Administrator'}`), so the queued sale stayed pending ("Not confirmed", 0 invoices, 0 entries).
+An isolated rerun of that scenario and a full clean Firefox rerun both passed 13/13; this matches
+the intermittent Firefox failure seen once in 1a. Run browser suites and
+`bench run-tests` one at a time — overlapping them can cause transient DB lock/login errors.
+
+`node scenarios.mjs '^(P|F|R)' 3` (Chrome default): **no `FALSE_SUCCESS`, `DUPLICATE`,
+`ORPHAN_DRAFT`, `UNTRACKED_INVOICE` or `WRONG_ITEMS`** in any run.
+
+| Scenario | 3-run tally |
+|---|---|
+| P0 healthy | OK ×3 |
+| P1 strained | OK ×3 |
+| P2 patchy | OK ×3 |
+| P3 flapping | OK ×2, NO_SALE ×1 |
+| F1 submit response lost | OK ×3 |
+| F2 submit request lost | OK ×3 |
+| F3 submit hangs | OK ×3 |
+| F4 checkout save response lost | OK ×3 |
+| F5 checkout save hangs | OK ×3 |
+| F6 item add request lost | OK ×3 |
+| F7 item add hangs | OK ×3 |
+| F8 offline at submit then back | OK ×3 |
+| F9 offline whole basket | OK ×3 (1b offline selling; 1a was NO_SALE ×3) |
+| F10 double-click submit strained | OK ×3 |
+| F11 reload while payment | NO_SALE ×3 (stops before submit, as in 1a) |
+| R1 fast scanning healthy | OK ×3 |
+| R2 fast scanning strained | OK ×3 |
+| RT1 socketio down | OK ×3 |
+| F12 cold load offline | NO_SALE ×3 (as in 1a) |
+
+`node day.mjs 30 7` was **not** rerun for 1b. The 1a run completed only 2 of 30 baskets (both OK),
+so the 30-basket day soak remains **incomplete**.
+
+### Firefox lockdown trial (Firefox 162.0.2, full policy)
+
+Trial copy of Firefox with the full `ops/firefox-lockdown/policies.json` copied to
+`<firefox-install-dir>/distribution/policies.json` and a fresh profile. The full-policy trial
+script is `pos-netlab/lockdown_full_trial.py`; the temporary same-origin probe page was deleted
+after the trial. Evidence: `pos-netlab/runs/lockdown-trial-full.json` and the screenshots
+`runs/lockdown-trial-full-{policies,config,private}.png`.
+
+- **Policies applied:** `about:policies` screenshot shows all 10 policies **Active**:
+  `DisablePrivateBrowsing`, `DisableDeveloperTools`, `SanitizeOnShutdown` (`Locked: true`; Cache,
+  Cookies, Downloads, FormData, History, Sessions, SiteData, OfflineApps all `false`),
+  `BlockAboutConfig`, `BlockAboutProfiles`, `BlockAboutAddons`, `DisableProfileRefresh`,
+  `DisableForgetButton`, `DisableSafeMode`, `ExtensionSettings` `*`.
+- **Blocked pages:** screenshots of `about:config` and `about:privatebrowsing` under the full
+  policy both show a tab titled **Blocked Page** (the same pages open normally in unmodified
+  Firefox).
+- **Automation caveat:** `DisableDeveloperTools: true` also disables Firefox's WebDriver/Marionette
+  remote agent, so Puppeteer cannot attach under the full policy. The trial therefore loaded a
+  temporary page from the site origin in Firefox headless; it loaded the real POS in a same-origin
+  iframe, logged in as Administrator, wrote markers, called `navigator.storage.persist()` and
+  sent the results to a local HTTP listener, then Firefox restarted on the same profile.
+- **Site data and outbox survive restart:** after restart the `localStorage` marker still had its
+  value, the IndexedDB database `pos_outbox` (`cart`, `entries`, `meta`) still existed and the
+  `meta` marker read back; the logged-in session survived (`Administrator`). The POS iframe loaded
+  in `Safe + offline selling` (`registered: true`, `till_copy_ready: true`). The trial created no
+  offline sale, so `entries` count was 0; real pending-entry survival across restart/crash is
+  covered by offline acceptance scenarios 2a–2c in Firefox.
+- **Persistent storage result:** `navigator.storage.persisted()` was `false` before and after;
+  in headless Firefox with a fresh profile `navigator.storage.persist()` did not resolve within
+  8 s (recorded as `{pending_prompt: true}` — Firefox waits on its persistent-storage permission
+  prompt, which headless has no UI to accept). The POS state was therefore
+  `persisted: false`, `offline_slot: false`, i.e. offline selling stayed **off** on that till.
+  **Fallback:** on a normal interactive till accept Firefox's persistent-storage prompt (or grant
+  it), then re-check `await navigator.storage.persisted()` is `true` before expecting an offline
+  slot; never weaken the `persisted = 1` requirement. `navigator.storage.estimate()` reported
+  ~825 MB quota / 122 KB usage in the fresh profile.

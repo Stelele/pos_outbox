@@ -204,6 +204,7 @@ scheduler_events = {
 			"pos_outbox.tasks.detect_seq_gaps",
 			"pos_outbox.tasks.detect_long_unsynced",
 			"pos_outbox.tasks.alert_blocked_closings",
+			"pos_outbox.tasks.detect_offline_time_limits",
 		],
 	},
 	"daily": [

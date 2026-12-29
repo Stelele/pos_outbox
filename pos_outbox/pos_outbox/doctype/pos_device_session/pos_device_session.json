@@ -14,7 +14,10 @@
   "highest_seq_created",
   "highest_seq_accepted",
   "oldest_waiting",
-  "acked_stop_at"
+  "acked_stop_at",
+  "time_limit_anchor",
+  "delivered_limit_hours",
+  "day_end"
  ],
  "fields": [
   {
@@ -71,11 +74,26 @@
    "fieldname": "acked_stop_at",
    "fieldtype": "Datetime",
    "label": "Acked Stop At"
+  },
+  {
+   "fieldname": "time_limit_anchor",
+   "fieldtype": "Datetime",
+   "label": "Time Limit Anchor"
+  },
+  {
+   "fieldname": "delivered_limit_hours",
+   "fieldtype": "Float",
+   "label": "Delivered Limit Hours"
+  },
+  {
+   "fieldname": "day_end",
+   "fieldtype": "Datetime",
+   "label": "Day End"
   }
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-19 00:00:00.000000",
+ "modified": "2026-12-26 00:00:00.000000",
  "modified_by": "Administrator",
  "module": "POS Outbox",
  "name": "POS Device Session",

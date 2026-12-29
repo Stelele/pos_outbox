@@ -4,13 +4,26 @@ import json
 import frappe
 from erpnext.accounts.doctype.pos_closing_entry.pos_closing_entry import make_closing_entry_from_opening
 from erpnext.accounts.doctype.pos_invoice.pos_invoice import make_sales_return
-from frappe.utils import add_to_date, get_datetime, now_datetime
+from frappe.utils import (
+	add_to_date,
+	convert_utc_to_system_timezone,
+	get_datetime,
+	now_datetime,
+)
 
 from pos_outbox.ingest.core import ingest_one
 from pos_outbox.tests.ingest_bed import IngestFixtureBed
 
 
 class TestIngestBuild(IngestFixtureBed):
+	def test_iso_utc_sale_time_is_localized(self):
+		from pos_outbox.ingest.build import localize_sale_time
+
+		raw = "2026-12-26T16:07:29.787Z"
+		expected = convert_utc_to_system_timezone(get_datetime(raw)).replace(tzinfo=None)
+		self.assertEqual(localize_sale_time(raw), expected)
+		self.assertEqual(localize_sale_time("2026-12-26 16:07:29"), get_datetime("2026-12-26 16:07:29"))
+
 	def _posting_at(self, invoice_name):
 		return frappe.db.sql(
 			"select timestamp(posting_date, posting_time) from `tabPOS Invoice` where name=%s",

@@ -13,9 +13,9 @@ Everything we read, measured, decided and rejected on the way to this app. Start
 
 ## plans/
 - `2026-12-19-pos-outbox-release-1a.md` — implementation plan for release 1a (14 tasks), shipped.
-- `2026-12-22-pos-outbox-release-1b.md` — implementation plan for release 1b (offline selling, till copy/receipt, time limit, slots, export/import, Firefox lockdown), not executed yet.
+- `2026-12-22-pos-outbox-release-1b.md` — implementation plan for release 1b (offline selling, till copy/receipt, time limit, slots, export/import, Firefox lockdown), shipped.
 - `2026-12-22-pos-outbox-visual-guide.md` — implementation plan for the visual guide, shipped.
-- `HANDOVER.md` — where the work stands after release 1a and how to continue it.
+- `HANDOVER.md` — where the work stands after release 1b and how to continue it.
 
 ## guide/
 - `2026-12-22-pos-outbox-visual-guide.md` — setup walkthrough with screenshots, what the cashier sees, and the videos (a sale on a bad link, the owner view). Media lives in `media/` and `screenshots/`.
@@ -28,6 +28,9 @@ Everything we read, measured, decided and rejected on the way to this app. Start
 ## research/
 - `sync-engine-lessons-report.md` — how Linear, CouchDB/Couchbase, Replicache, PowerSync, Firestore, Square/Toast/Stripe and others built sync, papers and failure case studies, mapped to this design (cited S§).
 - `notes/` — the researchers' raw notes behind that report.
+
+## ops/
+- `ops/firefox-lockdown.md` (`docs/ops/firefox-lockdown.md`) — Firefox lockdown rollout guide (policy install paths, non-admin OS account, optional kiosk launch, verification, `navigator.storage.persist()` check). Policy file: `ops/firefox-lockdown/policies.json`.
 
 ## netlab/
 - `FINDINGS.md` — measured POS behaviour on simulated bad internet (fault proxy + puppeteer), rounds 1–2, cited F#/P#/R#/RT#. Snapshot; the live copy and the harness are in the bench's `pos-netlab/` folder.

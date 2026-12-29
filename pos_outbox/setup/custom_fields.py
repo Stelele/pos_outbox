@@ -13,7 +13,7 @@ CUSTOM_FIELDS = {
 			"fieldname": "outbox_mode",
 			"label": "Outbox Mode",
 			"fieldtype": "Select",
-			"options": "Off\nSafe",
+			"options": "Off\nSafe\nSafe + offline selling",
 			"default": "Off",
 			"insert_after": "pos_outbox_section",
 		},

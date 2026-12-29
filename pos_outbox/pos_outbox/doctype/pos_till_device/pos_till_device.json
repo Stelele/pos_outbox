@@ -19,7 +19,9 @@
   "last_seen",
   "persisted",
   "build",
-  "status"
+  "status",
+  "offline_slot",
+  "slot_granted_at"
  ],
  "fields": [
   {
@@ -115,11 +117,24 @@
    "in_list_view": 1,
    "label": "Status",
    "options": "Active\nRetired"
+  },
+  {
+   "default": "0",
+   "fieldname": "offline_slot",
+   "fieldtype": "Check",
+   "label": "Offline Slot",
+   "read_only": 1
+  },
+  {
+   "fieldname": "slot_granted_at",
+   "fieldtype": "Datetime",
+   "label": "Slot Granted At",
+   "read_only": 1
   }
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-25 12:00:00.000000",
+ "modified": "2026-12-26 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "POS Outbox",
  "name": "POS Till Device",
