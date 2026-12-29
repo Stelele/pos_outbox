@@ -222,6 +222,13 @@ def post_into_today(warning: str) -> dict:
 
 
 @frappe.whitelist(methods=["POST"])
+def closing_blockers(opening_entry: str) -> dict:
+	"""Return the tills that still block closing this opening (manager only)."""
+	_require_manager()
+	return gate.check_closing(opening_entry)
+
+
+@frappe.whitelist(methods=["POST"])
 def close_without_device(opening_entry: str, device: str, note: str) -> None:
 	"""Release the closing gate for one silent till; a note is mandatory."""
 	_require_manager()

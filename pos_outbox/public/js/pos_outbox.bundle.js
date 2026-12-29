@@ -14,6 +14,7 @@ import { Sender } from "./pos_outbox/sender.js";
 import { installTransport, READ_ALLOW_LIST } from "./pos_outbox/transport.js";
 import { MSG } from "./pos_outbox/messages.js";
 import { installPosHooks } from "./pos_outbox/pos_hooks.js";
+import { installClosingEscape } from "./pos_outbox/closing_escape.js";
 import { createCartGuard } from "./pos_outbox/cart_guard.js";
 import { createChip } from "./pos_outbox/chip.js";
 import { classifyFailure } from "./pos_outbox/classify.js";
@@ -243,6 +244,10 @@ function initPosOutbox() {
 			);
 			return null;
 		});
+
+	configActive.then((config) => {
+		if (config) installClosingEscape(globalThis.frappe);
+	});
 
 	function acceptController(cls) {
 		if (!cls || typeof cls !== "function") return;
