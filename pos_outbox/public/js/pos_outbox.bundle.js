@@ -26,7 +26,6 @@ import {
 	printTillReceipt,
 	renderTillReceipt,
 } from "./pos_outbox/till_receipt.js";
-import { installTransferButtons } from "./pos_outbox/transfer.js";
 
 const BUILD = "0.0.1";
 const DEVICE_STORAGE_KEY = "pos_outbox.device_uuid";
@@ -394,12 +393,6 @@ function initPosOutbox() {
 			outbox,
 			getCopy: () => runtime.tillCopy,
 		});
-		const transferButtons = installTransferButtons({
-			outbox,
-			doc: globalThis.document,
-			win: globalThis.window,
-		});
-
 		function tillCopyRpc(method, args) {
 			return new Promise((resolve, reject) => {
 				let settled = false;
@@ -686,9 +679,6 @@ function initPosOutbox() {
 		function handleHeartbeatMessage(message) {
 			if (message.stop_selling && !runtime.stopSelling) {
 				runtime.stopSelling = true;
-				const current = globalThis.cur_pos;
-				const hasItems = (current?.frm?.doc?.items?.length || 0) > 0;
-				runtime.stopBlocked = !hasItems;
 				try {
 					frappe?.show_alert?.(
 						{
@@ -1013,8 +1003,6 @@ function initPosOutbox() {
 			isOfflineSale: () => offlineSellingAvailable() && health.state !== "online",
 			offlineClock: clock,
 			tillCopy: () => runtime.tillCopy,
-			transferButtons,
-			installTransferButtons,
 			printTillReceipt: (entry, copy) => printTillReceipt(renderTillReceipt(entry, copy)),
 			onOfflineSaleCommitted: async (entry) => {
 				try {
@@ -1042,7 +1030,6 @@ function initPosOutbox() {
 				clearInterval(clockWatchTimer);
 				clearInterval(copyRefreshTimer);
 				reprintButton?.destroy?.();
-				transferButtons?.destroy?.();
 				sender.stop();
 			},
 		};
@@ -1087,8 +1074,6 @@ function initPosOutbox() {
 		globalThis.__pos_outbox = {
 			build: BUILD,
 			state: stateView,
-			transferButtons: dependencies.transferButtons || null,
-			installTransferButtons,
 		};
 		const current = globalThis.cur_pos;
 		if (current) {

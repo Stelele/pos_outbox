@@ -5,7 +5,7 @@ import { installPosHooks } from "../../pos_outbox/public/js/pos_outbox/pos_hooks
 const INVOICE = "ACC-PINV-2026-TEST-1";
 const TILL_RECEIPT = "T1-000001";
 
-function makeHarness() {
+function makeHarness(options = {}) {
 	const invoiceDoc = {
 		doctype: "POS Invoice",
 		name: INVOICE,
@@ -13,10 +13,13 @@ function makeHarness() {
 		items: [],
 	};
 	const printed = [];
-	const getDocDb = vi
-		.fn()
-		.mockRejectedValueOnce(new Error("network blip"))
-		.mockResolvedValue(invoiceDoc);
+	const getDocDb =
+		options.failDocLoad === false
+			? vi.fn().mockResolvedValue(invoiceDoc)
+			: vi
+					.fn()
+					.mockRejectedValueOnce(new Error("network blip"))
+					.mockResolvedValue(invoiceDoc);
 	const frappe = {
 		session: { user: "cashier@example.com" },
 		datetime: { now_datetime: () => "2026-12-19 12:00:00" },
@@ -112,7 +115,7 @@ function makeHarness() {
 			isResetting: () => false,
 		},
 		chip: { refresh: vi.fn() },
-		state: {},
+		state: options.state || {},
 		resultCache: new Map(),
 		ensureRegistered: vi.fn(async () => {}),
 		ready: Promise.resolve(),
@@ -132,6 +135,42 @@ function makeHarness() {
 
 	return { ctrl, frappe, printed, commitSale, getDocDb, invoiceDoc, frm };
 }
+
+	describe("pos hooks till closing", () => {
+	it("lets the cart in progress finish after closing is requested, then blocks the next sale", async () => {
+		const state = { stopSelling: true, stopBlocked: false };
+		const { ctrl, commitSale, frm, printed } = makeHarness({ state, failDocLoad: false });
+
+		await ctrl.payment.events.submit_invoice();
+		expect(commitSale).toHaveBeenCalledTimes(1);
+		expect(state.stopBlocked).toBe(true);
+
+		frm.doc = {
+			doctype: "POS Invoice",
+			name: "new-pos-invoice-test-2",
+			__islocal: 1,
+			docstatus: 0,
+			items: [{ item_code: "Coke 2L", qty: 1, rate: 10, uom: "Nos" }],
+			payments: [{ mode_of_payment: "Cash", amount: 10 }],
+		};
+		await ctrl.payment.events.submit_invoice();
+		expect(commitSale).toHaveBeenCalledTimes(1);
+		expect(printed[printed.length - 1].title).toBe("Till closing");
+	});
+
+	it("blocks checkout when the cart is empty or the till already stopped selling", async () => {
+		const empty = makeHarness({ state: { stopSelling: true, stopBlocked: false } });
+		empty.frm.doc.items = [];
+		await empty.ctrl.payment.events.submit_invoice();
+		expect(empty.commitSale).not.toHaveBeenCalled();
+		expect(empty.printed[0].title).toBe("Till closing");
+
+		const stopped = makeHarness({ state: { stopSelling: true, stopBlocked: true } });
+		await stopped.ctrl.payment.events.submit_invoice();
+		expect(stopped.commitSale).not.toHaveBeenCalled();
+		expect(stopped.printed[0].title).toBe("Till closing");
+	});
+});
 
 describe("pos_hooks accepted-sale latch", () => {
 	it("an accepted-but-unresolved sale cannot be resubmitted and retries doc resolution instead", async () => {
