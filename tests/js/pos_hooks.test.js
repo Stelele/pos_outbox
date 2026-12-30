@@ -136,7 +136,7 @@ function makeHarness(options = {}) {
 	return { ctrl, frappe, printed, commitSale, getDocDb, invoiceDoc, frm };
 }
 
-	describe("pos hooks till closing", () => {
+describe("pos hooks till closing", () => {
 	it("lets the cart in progress finish after closing is requested, then blocks the next sale", async () => {
 		const state = { stopSelling: true, stopBlocked: false };
 		const { ctrl, commitSale, frm, printed } = makeHarness({ state, failDocLoad: false });

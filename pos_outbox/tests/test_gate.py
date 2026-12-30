@@ -50,6 +50,23 @@ class TestGate(IngestFixtureBed):
 		self.assertEqual(gate.check_closing(self.opening), {"clear": True, "blocking": []})
 		self.assertTrue(frappe.db.get_value("POS Opening Entry", self.opening, "outbox_closing_requested_at"))
 
+	def test_check_closing_without_request_is_read_only(self):
+		self.assertIsNone(
+			frappe.db.get_value("POS Opening Entry", self.opening, "outbox_closing_requested_at")
+		)
+		self.assertEqual(gate.check_closing(self.opening), {"clear": True, "blocking": []})
+		self.assertIsNone(
+			frappe.db.get_value("POS Opening Entry", self.opening, "outbox_closing_requested_at")
+		)
+
+	def test_close_without_device_is_idempotent(self):
+		gate.request_close(self.opening)
+		gate.close_without_device(self.opening, self.device_name, "First note")
+		gate.close_without_device(self.opening, self.device_name, "Second note")
+		entries = json.loads(frappe.db.get_value("POS Opening Entry", self.opening, "outbox_closed_without"))
+		self.assertEqual(len(entries), 1)
+		self.assertEqual(entries[0]["note"], "First note")
+
 	def test_request_close_survives_rollback(self):
 		gate.request_close(self.opening)
 		frappe.db.rollback()

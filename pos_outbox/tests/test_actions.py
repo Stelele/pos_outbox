@@ -207,6 +207,19 @@ class TestActions(IngestFixtureBed):
 		self.assertEqual(blocking["code"], self.registration["code"])
 		self.assertIn("1 sales waiting", blocking["reason"])
 
+	def test_closing_blockers_does_not_request_close(self):
+		self.addCleanup(self._clear_close_request)
+		self._heartbeat(waiting_count=1, waiting_amount=100.0, highest_seq_created=1)
+		self.assertIsNone(
+			frappe.db.get_value("POS Opening Entry", self.opening, "outbox_closing_requested_at")
+		)
+
+		result = actions.closing_blockers(self.opening)
+		self.assertEqual(result, {"clear": True, "blocking": []})
+		self.assertIsNone(
+			frappe.db.get_value("POS Opening Entry", self.opening, "outbox_closing_requested_at")
+		)
+
 	def test_closing_blockers_requires_manager_role(self):
 		from frappe.core.doctype.user_permission.test_user_permission import create_user
 

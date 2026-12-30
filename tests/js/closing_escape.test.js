@@ -52,6 +52,19 @@ function makeFrappe(options = {}) {
 					error?.({ message: "Not permitted" });
 					return;
 				}
+				if (options.failCloseWith) {
+					error?.(options.failCloseWith);
+					return;
+				}
+				if (
+					options.failOnceDevice &&
+					args.device === options.failOnceDevice &&
+					!options.__failedOnce
+				) {
+					options.__failedOnce = true;
+					error?.({ message: "Temporary failure" });
+					return;
+				}
 				callback?.({ message: null });
 			}
 		}),
@@ -171,6 +184,66 @@ describe("closing escape on POS Closing Entry", () => {
 		frm.buttons["Close without till"]();
 		expect(dialogs).toHaveLength(0);
 		expect(printed[0].title).toBe("Closing is not blocked");
+	});
+
+	it("skips tills already released when retrying after a partial failure", async () => {
+		const blockers = {
+			clear: false,
+			blocking: [
+				{ device: "dev-1", code: "T1", reason: "Till T1 blocked" },
+				{ device: "dev-2", code: "T2", reason: "Till T2 blocked" },
+			],
+		};
+		const { frappe, handlers, calls, printed, dialogs } = makeFrappe({
+			blockers,
+			failOnceDevice: "dev-2",
+		});
+		installClosingEscape(frappe);
+		const frm = makeFrm();
+		handlers["POS Closing Entry"].refresh(frm);
+		frm.buttons["Close without till"]();
+
+		const dialog = dialogs[0];
+		await dialog.opts.primary_action({ note: "Both tills are dead" });
+		expect(dialog.hide).not.toHaveBeenCalled();
+		expect(printed[0].title).toBe("Close without till failed");
+		expect(printed[0].message).toContain("Released T1");
+		expect(printed[0].message).toContain("Temporary failure");
+
+		await dialog.opts.primary_action({ note: "Both tills are dead" });
+		const releases = calls.filter(
+			(item) => item.method === "pos_outbox.api.actions.close_without_device"
+		);
+		expect(releases.map((item) => item.args.device)).toEqual([
+			"dev-1",
+			"dev-2",
+			"dev-2",
+		]);
+		expect(releases.every((item) => item.args.note === "Both tills are dead")).toBe(true);
+		expect(dialog.hide).toHaveBeenCalled();
+		expect(printed[1].title).toBe("Tills released");
+		expect(printed[1].message).toContain("T1, T2");
+	});
+
+	it("shows the Frappe server message from _server_messages", async () => {
+		const { frappe, handlers, printed, dialogs } = makeFrappe({
+			failCloseWith: {
+				responseJSON: {
+					_server_messages: JSON.stringify([
+						JSON.stringify({ message: "Not permitted: <b>only managers</b>" }),
+					]),
+				},
+			},
+		});
+		installClosingEscape(frappe);
+		const frm = makeFrm();
+		handlers["POS Closing Entry"].refresh(frm);
+		frm.buttons["Close without till"]();
+
+		const dialog = dialogs[0];
+		await dialog.opts.primary_action({ note: "Till is dead" });
+		expect(dialog.hide).not.toHaveBeenCalled();
+		expect(printed[0].message).toContain("Not permitted: only managers");
 	});
 
 	it("escapes blocker text in the dialog html", () => {

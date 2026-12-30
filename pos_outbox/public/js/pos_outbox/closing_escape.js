@@ -59,10 +59,40 @@ function callServer(frappe, method, args) {
 	});
 }
 
+function serverMessages(response) {
+	const raw = response?._server_messages;
+	if (!raw) return [];
+	let list = raw;
+	if (typeof raw === "string") {
+		try {
+			list = JSON.parse(raw);
+		} catch {
+			return [];
+		}
+	}
+	if (!Array.isArray(list)) return [];
+	const messages = [];
+	for (const item of list) {
+		let parsed = item;
+		if (typeof item === "string") {
+			try {
+				parsed = JSON.parse(item);
+			} catch {
+				parsed = item;
+			}
+		}
+		const text = String(parsed?.message ?? parsed ?? "").replace(/<[^>]*>/g, "");
+		if (text) messages.push(text);
+	}
+	return messages;
+}
+
 function errorMessage(error) {
 	if (!error) return translate("Request failed");
 	if (typeof error === "string") return error;
 	const response = error.responseJSON || error.response || null;
+	const messages = serverMessages(response);
+	if (messages.length) return messages.join("\n");
 	if (response?.message) return String(response.message);
 	return error.message || error.statusText || translate("Request failed");
 }
@@ -71,13 +101,19 @@ export function installClosingEscape(frappe, options = {}) {
 	if (!frappe?.ui?.form?.on) return { installed: false };
 	const translate_ = options.translate || translate;
 
-	async function releaseAll(openingEntry, blockers, note) {
-		for (const item of blockers) {
+	function blockerLabel(item) {
+		return item.code || item.device;
+	}
+
+	async function releaseAll(openingEntry, remaining, note) {
+		while (remaining.length) {
+			const item = remaining[0];
 			await callServer(frappe, "pos_outbox.api.actions.close_without_device", {
 				opening_entry: openingEntry,
 				device: item.device,
 				note,
 			});
+			remaining.shift();
 		}
 	}
 
@@ -90,6 +126,7 @@ export function installClosingEscape(frappe, options = {}) {
 			callback: (response) => {
 				const result = response?.message || {};
 				const blockers = result.blocking || [];
+				const remaining = [...blockers];
 				if (result.clear || !blockers.length) {
 					frappe.msgprint({
 						title: translate_("Closing is not blocked"),
@@ -119,15 +156,21 @@ export function installClosingEscape(frappe, options = {}) {
 							return;
 						}
 						// Keep the dialog open on failure so the note is not lost.
+						// Released tills leave `remaining`, so a retry skips them.
 						try {
-							await releaseAll(openingEntry, blockers, note);
+							await releaseAll(openingEntry, remaining, note);
 						} catch (error) {
+							const released = blockers.slice(0, blockers.length - remaining.length);
+							const detail = errorMessage(error);
+							const message = released.length
+								? translate_(
+										"Released {0}. Could not release the rest: {1}",
+										[released.map(blockerLabel).join(", "), detail]
+									)
+								: translate_("Could not release the till: {0}", [detail]);
 							frappe.msgprint({
 								title: translate_("Close without till failed"),
-								message: translate_(
-									"Could not release the till: {0}",
-									[errorMessage(error)]
-								),
+								message,
 								indicator: "red",
 							});
 							return;
@@ -137,7 +180,7 @@ export function installClosingEscape(frappe, options = {}) {
 							title: translate_("Tills released"),
 							message: translate_(
 								"Closed without {0}. Submit the closing entry again to finish closing the session.",
-								[blockers.map((item) => item.code || item.device).join(", ")]
+								[blockers.map(blockerLabel).join(", ")]
 							),
 							indicator: "green",
 						});

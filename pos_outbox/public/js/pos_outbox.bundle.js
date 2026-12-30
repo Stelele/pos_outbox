@@ -214,6 +214,9 @@ function initPosOutbox() {
 	if (globalThis.__pos_outbox_bootstrapped) return;
 	globalThis.__pos_outbox_bootstrapped = true;
 
+	// Register on the desk form before the config fetch resolves so the
+	// button is available when a closing entry opens straight away.
+	installClosingEscape(globalThis.frappe);
 	const configPromise = fetchTillConfig();
 	const erpnext = (globalThis.erpnext = globalThis.erpnext || {});
 	const POS = (erpnext.PointOfSale = erpnext.PointOfSale || {});
@@ -243,10 +246,6 @@ function initPosOutbox() {
 			);
 			return null;
 		});
-
-	configActive.then((config) => {
-		if (config) installClosingEscape(globalThis.frappe);
-	});
 
 	function acceptController(cls) {
 		if (!cls || typeof cls !== "function") return;
