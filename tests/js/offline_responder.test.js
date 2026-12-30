@@ -119,6 +119,7 @@ function makeCopy(overrides = {}) {
 			},
 		},
 		items: [item1, item2],
+		item_tax_rates: { "VAT 5": { "VAT - TC": 5 } },
 		taxes: [
 			{ charge_type: "On Net Total", account_head: "VAT - TC", description: "VAT", rate: 5 },
 		],
@@ -331,6 +332,7 @@ describe("offline_responder", () => {
 				expense_account: "Expense - TC",
 				cost_center: "Main - TC",
 				item_tax_template: "VAT 5",
+				item_tax_rate: '{"VAT - TC":5}',
 				item_group: "Beverages",
 				stock_qty: 2,
 				has_batch_no: 0,
@@ -466,6 +468,7 @@ describe("offline_responder", () => {
 				expense_account: "Expense - TC",
 				cost_center: "Main - TC",
 				item_tax_template: "VAT 5",
+				item_tax_rate: '{"VAT - TC":5}',
 				has_batch_no: 0,
 				has_serial_no: 0,
 				pricing_rules: "",
