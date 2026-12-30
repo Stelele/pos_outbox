@@ -73,11 +73,20 @@ class TestGate(IngestFixtureBed):
 
 		self.assertTrue(frappe.db.get_value("POS Opening Entry", self.opening, "outbox_closing_requested_at"))
 
+	def test_draft_save_does_not_request_close_or_block(self):
+		self._heartbeat(waiting_count=2, waiting_amount=200.0, highest_seq_created=2)
+
+		gate.validate_closing(frappe._dict(pos_opening_entry=self.opening, docstatus=0))
+
+		self.assertIsNone(
+			frappe.db.get_value("POS Opening Entry", self.opening, "outbox_closing_requested_at")
+		)
+
 	def test_waiting_blocks_close(self):
 		self._heartbeat(waiting_count=2, waiting_amount=200.0, highest_seq_created=2)
 
 		with self.assertRaises(frappe.ValidationError) as raised:
-			gate.validate_closing(frappe._dict(pos_opening_entry=self.opening))
+			gate.validate_closing(frappe._dict(pos_opening_entry=self.opening, docstatus=1))
 		self.assertIn("2 sales waiting", str(raised.exception))
 
 		result = gate.check_closing(self.opening)
@@ -160,7 +169,7 @@ class TestGate(IngestFixtureBed):
 		frappe.db.set_single_value("POS Settings", "outbox_mode", "Off")
 		try:
 			self._heartbeat(waiting_count=2, waiting_amount=200.0, highest_seq_created=2)
-			gate.validate_closing(frappe._dict(pos_opening_entry=self.opening))
+			gate.validate_closing(frappe._dict(pos_opening_entry=self.opening, docstatus=1))
 			self.assertIsNone(
 				frappe.db.get_value("POS Opening Entry", self.opening, "outbox_closing_requested_at")
 			)
