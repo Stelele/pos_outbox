@@ -86,8 +86,31 @@ function buildPayload(doc) {
 		"cost_center",
 		"project",
 		"serial_and_batch_bundle",
+		"item_tax_template",
+		"item_tax_rate",
+		"sales_order",
+		"so_detail",
 	];
 	const paymentKeys = ["mode_of_payment", "amount", "type", "account", "base_amount"];
+	const taxKeys = [
+		"charge_type",
+		"row_id",
+		"account_head",
+		"cost_center",
+		"description",
+		"included_in_print_rate",
+		"included_in_paid_amount",
+		"rate",
+		"tax_amount",
+		"total",
+		"tax_amount_after_discount_amount",
+		"base_tax_amount",
+		"base_total",
+		"base_tax_amount_after_discount_amount",
+		"dont_recompute_tax",
+		"set_by_item_tax_template",
+		"project",
+	];
 	const docKeys = [
 		"customer",
 		"customer_name",
@@ -99,6 +122,15 @@ function buildPayload(doc) {
 		"price_list_currency",
 		"plc_conversion_rate",
 		"ignore_pricing_rule",
+		"is_return",
+		"return_against",
+		"coupon_code",
+		"loyalty_points",
+		"loyalty_amount",
+		"redeem_loyalty_points",
+		"loyalty_program",
+		"loyalty_redemption_account",
+		"loyalty_redemption_cost_center",
 		"taxes_and_charges",
 		"tax_category",
 		"apply_discount_on",
@@ -109,10 +141,14 @@ function buildPayload(doc) {
 		"write_off_amount",
 		"write_off_account",
 		"write_off_cost_center",
+		"sales_order",
 		"remarks",
 		"po_no",
 	];
 	const items = (doc.items || []).map((row) => pick(row, itemKeys));
+	const taxes = (doc.taxes || [])
+		.filter((row) => row && typeof row === "object")
+		.map((row) => pick(row, taxKeys));
 	const allPayments = (doc.payments || [])
 		.filter((row) => row && row.mode_of_payment)
 		.map((row) => pick(row, paymentKeys));
@@ -124,6 +160,7 @@ function buildPayload(doc) {
 		doctype: doc.doctype || "POS Invoice",
 		is_pos: 1,
 		items,
+		taxes,
 		payments: nonZeroPayments.length ? nonZeroPayments : allPayments,
 	};
 	if (!payload.update_stock) payload.update_stock = 1;
