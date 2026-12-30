@@ -571,35 +571,48 @@ def _record_offline_warnings(entry, device, invoice, uuid) -> None:
 		)
 
 
-def ingest_one(entry: dict, device, interactive: bool, accept_till_figures: bool = False) -> dict:
+def ingest_one(
+	entry: dict,
+	device,
+	interactive: bool,
+	accept_till_figures: bool = False,
+	already_locked: bool = False,
+) -> dict:
 	"""Ingest a single outbox entry, committing it in its own transaction."""
 	uuid = entry.get("uuid")
 	user = frappe.session.user or "Administrator"
 
-	# 1. Claim the UUID (or leave an existing row untouched); commit so the row
-	# survives a rollback of the invoice transaction and locks are released.
-	# A plain read lets a retry of an already-committed entry skip INSERT IGNORE,
-	# which would otherwise wait on another worker's FOR UPDATE row lock.
-	# Only the fixed _ENTRY_TABLE name is interpolated; the uuid is a bound parameter.
-	# nosemgrep: frappe-semgrep-rules.rules.security.frappe-sql-format-injection
-	exists = frappe.db.sql(f"select name from {_ENTRY_TABLE} where name=%s", (uuid,))
-	if not exists:
-		_insert_processing(entry, user)
-	# Commit the claim row so it survives an invoice rollback (design §5.9).
-	frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
-
-	# 2. Lock the entry row without waiting; a concurrent worker is still on it.
-	try:
+	if not already_locked:
+		# 1. Claim the UUID (or leave an existing row untouched); commit so the row
+		# survives a rollback of the invoice transaction and locks are released.
+		# A plain read lets a retry of an already-committed entry skip INSERT IGNORE,
+		# which would otherwise wait on another worker's FOR UPDATE row lock.
 		# Only the fixed _ENTRY_TABLE name is interpolated; the uuid is a bound parameter.
 		# nosemgrep: frappe-semgrep-rules.rules.security.frappe-sql-format-injection
-		rows = frappe.db.sql(
-			f"select * from {_ENTRY_TABLE} where name=%s for update nowait", (uuid,), as_dict=True
-		)
-	except Exception as exc:
-		if _is_lock_error(exc):
-			frappe.db.rollback()
-			return _result(uuid, "in_progress", message="Entry is being processed; retry later.")
-		raise
+		exists = frappe.db.sql(f"select name from {_ENTRY_TABLE} where name=%s", (uuid,))
+		if not exists:
+			_insert_processing(entry, user)
+		# Commit the claim row so it survives an invoice rollback (design §5.9).
+		frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
+
+		# 2. Lock the entry row without waiting; a concurrent worker is still on it.
+		try:
+			# Only the fixed _ENTRY_TABLE name is interpolated; the uuid is a bound parameter.
+			# nosemgrep: frappe-semgrep-rules.rules.security.frappe-sql-format-injection
+			rows = frappe.db.sql(
+				f"select * from {_ENTRY_TABLE} where name=%s for update nowait", (uuid,), as_dict=True
+			)
+		except Exception as exc:
+			if _is_lock_error(exc):
+				frappe.db.rollback()
+				return _result(uuid, "in_progress", message="Entry is being processed; retry later.")
+			raise
+	else:
+		# The caller already holds the FOR UPDATE lock on this row in its
+		# transaction (release_held). Do not commit it away.
+		# Only the fixed _ENTRY_TABLE name is interpolated; the uuid is a bound parameter.
+		# nosemgrep: frappe-semgrep-rules.rules.security.frappe-sql-format-injection
+		rows = frappe.db.sql(f"select * from {_ENTRY_TABLE} where name=%s", (uuid,), as_dict=True)
 
 	if not rows:
 		conflict = frappe.db.sql(

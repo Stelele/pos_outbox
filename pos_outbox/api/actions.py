@@ -133,6 +133,7 @@ def release_held(warning: str, accept_till_figures: int = 0) -> dict:
 		device,
 		interactive=False,
 		accept_till_figures=accept_till_figures,
+		already_locked=True,
 	)
 	# A concurrent owner action can briefly hold the entry lock while it checks
 	# the same row; retry in_progress briefly before reporting contention.
@@ -145,7 +146,16 @@ def release_held(warning: str, accept_till_figures: int = 0) -> dict:
 			device,
 			interactive=False,
 			accept_till_figures=accept_till_figures,
+			already_locked=True,
 		)
+	if result.get("status") == "in_progress":
+		# Never strand the entry in processing when contention outlasts the retries.
+		frappe.db.sql(
+			"update `tabPOS Outbox Entry` set `status`='held', `modified`=%s "
+			"where `name`=%s and `status`='processing'",
+			(now_datetime(), entry_uuid),
+		)
+		frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
 
 	if result.get("status") == "accepted":
 		invoice_name = result.get("invoice")
