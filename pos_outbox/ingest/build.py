@@ -77,7 +77,7 @@ def _price_list_rate(doc, item, profile):
 	return flt(get_price_list_rate_for(ctx, item.item_code))
 
 
-def _validate_price_limits(doc, profile, payload_items):
+def _validate_price_limits(doc, profile, payload_items, offline=False):
 	allow_rate_change = cint(profile.get("allow_rate_change"))
 	allow_discount_change = cint(profile.get("allow_discount_change"))
 	undercharge = 0.0
@@ -88,7 +88,12 @@ def _validate_price_limits(doc, profile, payload_items):
 		item_code = row.item_code
 		qty = flt(row.qty)
 		rate = flt(row.rate)
-		list_rate = _price_list_rate(doc, row, profile)
+		if offline and payload_item.get("price_list_rate") is not None:
+			# Offline sales were priced from the till copy; compare against the
+			# captured list rate, not a price list that changed while offline.
+			list_rate = flt(payload_item.get("price_list_rate"))
+		else:
+			list_rate = _price_list_rate(doc, row, profile)
 		max_discount = flt(frappe.db.get_value("Item", item_code, "max_discount"))
 		if max_discount:
 			item_max_discounts.append(max_discount)
@@ -308,7 +313,7 @@ def build_invoice(
 	if offline:
 		_validate_offline_payments(doc, profile)
 
-	_validate_price_limits(doc, profile, payload.get("items") or [])
+	_validate_price_limits(doc, profile, payload.get("items") or [], offline=offline)
 
 	doc.insert(ignore_permissions=True)
 	# Frappe overwrites owner with the session user on insert; ERPNext's POS

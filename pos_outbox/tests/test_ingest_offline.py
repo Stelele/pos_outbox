@@ -156,6 +156,27 @@ class TestIngestOffline(IngestFixtureBed):
 		self.assertAlmostEqual(flt(items[0]["amount"]), 20.0, places=2)
 		self.assertEqual(self._warnings(entry["uuid"], "negative_stock"), [])
 
+	def test_offline_sale_uses_till_copy_price_after_list_price_change(self):
+		self.stock_in(self.item_code, 5)
+		frappe.db.set_value("POS Profile", self.profile.name, "allow_rate_change", 0)
+		payload = self.snapshot()
+		payload["items"][0]["price_list_rate"] = 100
+		self.make_item_price(rate=120)
+		entry = self._offline_entry(seq=1, payload=payload)
+
+		result = ingest_one(entry, self.device, interactive=False)
+
+		self.assertEqual(result["status"], "accepted")
+		invoice = frappe.get_doc("POS Invoice", result["invoice"])
+		self.assertAlmostEqual(invoice.items[0].rate, 100.0, places=2)
+		rows = self._warnings(entry["uuid"], "price_mismatch")
+		self.assertEqual(len(rows), 1)
+		details = _details(rows[0])
+		items = details["items"] if isinstance(details, dict) else details
+		self.assertEqual(items[0]["direction"], "undercharge")
+		self.assertAlmostEqual(flt(items[0]["amount"]), 20.0, places=2)
+		self.assertEqual(self._warnings(entry["uuid"], "rule_violation"), [])
+
 	def test_offline_undercharge_with_no_rate_change_held(self):
 		self.make_item_price(rate=100)
 		frappe.db.set_value("POS Profile", self.profile.name, "allow_rate_change", 0)
