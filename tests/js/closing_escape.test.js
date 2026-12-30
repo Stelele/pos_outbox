@@ -154,9 +154,9 @@ describe("closing escape on POS Closing Entry", () => {
 
 		const dialog = dialogs[0];
 		await dialog.opts.primary_action({ note: "   " });
-		expect(
-			calls.filter((item) => item.method.endsWith("close_without_device"))
-		).toHaveLength(0);
+		expect(calls.filter((item) => item.method.endsWith("close_without_device"))).toHaveLength(
+			0
+		);
 		expect(dialog.hide).not.toHaveBeenCalled();
 	});
 
@@ -214,11 +214,7 @@ describe("closing escape on POS Closing Entry", () => {
 		const releases = calls.filter(
 			(item) => item.method === "pos_outbox.api.actions.close_without_device"
 		);
-		expect(releases.map((item) => item.args.device)).toEqual([
-			"dev-1",
-			"dev-2",
-			"dev-2",
-		]);
+		expect(releases.map((item) => item.args.device)).toEqual(["dev-1", "dev-2", "dev-2"]);
 		expect(releases.every((item) => item.args.note === "Both tills are dead")).toBe(true);
 		expect(dialog.hide).toHaveBeenCalled();
 		expect(printed[1].title).toBe("Tills released");

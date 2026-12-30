@@ -25,9 +25,7 @@ export function escapeHtml(value) {
 }
 
 export function blockersHtml(blockers) {
-	const rows = (blockers || [])
-		.map((item) => `<li>${escapeHtml(item.reason)}</li>`)
-		.join("");
+	const rows = (blockers || []).map((item) => `<li>${escapeHtml(item.reason)}</li>`).join("");
 	return (
 		"<p>" +
 		escapeHtml(
@@ -138,7 +136,11 @@ export function installClosingEscape(frappe, options = {}) {
 				const dialog = new frappe.ui.Dialog({
 					title: translate_("Close without till"),
 					fields: [
-						{ fieldtype: "HTML", fieldname: "blockers", options: blockersHtml(blockers) },
+						{
+							fieldtype: "HTML",
+							fieldname: "blockers",
+							options: blockersHtml(blockers),
+						},
 						{
 							fieldtype: "Small Text",
 							fieldname: "note",
@@ -163,10 +165,10 @@ export function installClosingEscape(frappe, options = {}) {
 							const released = blockers.slice(0, blockers.length - remaining.length);
 							const detail = errorMessage(error);
 							const message = released.length
-								? translate_(
-										"Released {0}. Could not release the rest: {1}",
-										[released.map(blockerLabel).join(", "), detail]
-									)
+								? translate_("Released {0}. Could not release the rest: {1}", [
+										released.map(blockerLabel).join(", "),
+										detail,
+								  ])
 								: translate_("Could not release the till: {0}", [detail]);
 							frappe.msgprint({
 								title: translate_("Close without till failed"),
