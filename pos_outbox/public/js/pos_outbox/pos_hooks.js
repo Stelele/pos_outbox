@@ -506,6 +506,24 @@ export function installPosHooks(proto, deps = {}) {
 		}
 	}
 
+	function finishRecorded(ctrl, result, { title, message, indicator = "orange" }) {
+		ui.hideModal();
+		ui.msgprint({ clear: true, title, message, indicator });
+		try {
+			ctrl.toggle_components?.(false);
+			const pending = ctrl.make_new_invoice?.();
+			if (pending && typeof pending.catch === "function") {
+				pending.catch((error) =>
+					console.error("[pos_outbox] reset after recorded result failed", error)
+				);
+			}
+		} catch (error) {
+			console.error("[pos_outbox] reset after recorded result failed", error);
+		}
+		ctrl.__outboxSubmitting = false;
+		deps.chip?.refresh?.();
+	}
+
 	function finishRejected(ctrl, snapshot, result) {
 		const message = result?.message || translate("Sale not accepted.");
 		ui.hideModal();
@@ -890,12 +908,53 @@ export function installPosHooks(proto, deps = {}) {
 
 			const result = await waiter.promise;
 			if (stopped || voided) return;
-			if (result.status === "accepted") {
+			if (result?.status === "accepted") {
 				cleanup();
 				await finishAccepted(ctrl, result, entry);
 				return;
 			}
 			cleanup();
+			const status = result?.status;
+			if (status === "held") {
+				const detail = result?.message || "";
+				finishRecorded(ctrl, result, {
+					title: "Sale held",
+					message: detail
+						? translate(
+								"Sale held by the server: {0}. Ask the owner to release it — do not take this sale again.",
+								[detail]
+						  )
+						: translate(
+								"Sale held by the server. Ask the owner to release it — do not take this sale again."
+						  ),
+					indicator: "orange",
+				});
+				return;
+			}
+			if (status === "voided") {
+				finishRecorded(ctrl, result, {
+					title: "Sale voided",
+					message: result?.message || translate("Sale voided."),
+					indicator: "orange",
+				});
+				return;
+			}
+			if (status === "duplicate_payload") {
+				const detail = result?.message || "";
+				finishRecorded(ctrl, result, {
+					title: "Sale already recorded",
+					message: detail
+						? translate(
+								"This sale was already received with different details ({0}). Check Recent Orders — do not take this sale again.",
+								[detail]
+						  )
+						: translate(
+								"This sale was already received with different details. Check Recent Orders — do not take this sale again."
+						  ),
+					indicator: "red",
+				});
+				return;
+			}
 			finishRejected(ctrl, snapshot, result);
 		} catch (error) {
 			cleanup();
