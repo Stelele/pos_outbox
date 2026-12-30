@@ -143,8 +143,9 @@ def _stored_outcome(row):
 	)
 
 
-def _handle_duplicate_payload(entry, row, device, uuid):
-	frappe.db.rollback()
+def _handle_duplicate_payload(entry, row, device, uuid, commit=True):
+	if commit:
+		frappe.db.rollback()
 	if not row.get("warning"):
 		warning_name = warnings.raise_warning(
 			"held",
@@ -166,7 +167,8 @@ def _handle_duplicate_payload(entry, row, device, uuid):
 		if warning_name:
 			_update_entry(uuid, warning=warning_name)
 	# Commit the recorded duplicate outcome (design §5.9).
-	frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
+	if commit:
+		frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
 	return _result(uuid, "duplicate_payload", message="Payload does not match the stored entry.")
 
 
@@ -456,7 +458,7 @@ def _handle_void(entry, device, user, uuid):
 	_mark_accepted(entry, device, voids=target_uuid)
 
 
-def _handle_transient(entry, device, exc, uuid):
+def _handle_transient(entry, device, exc, uuid, commit=True):
 	message = str(exc) or exc.__class__.__name__
 	current_attempts = cint(frappe.db.get_value("POS Outbox Entry", uuid, "attempts"))
 	attempts = current_attempts + 1
@@ -480,22 +482,25 @@ def _handle_transient(entry, device, exc, uuid):
 			fields["warning"] = warning_name
 		_update_entry(uuid, **fields)
 		# Commit the held outcome before acking (design §5.9).
-		frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
+		if commit:
+			frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
 		return _result(uuid, "held", message=message)
 
 	_update_entry(uuid, attempts=attempts)
 	# Commit the attempt count so a crash does not replay endless retries (design §5.9).
-	frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
+	if commit:
+		frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
 	return _result(uuid, "retry", message=message)
 
 
-def _handle_permanent(entry, device, exc, interactive, uuid):
+def _handle_permanent(entry, device, exc, interactive, uuid, commit=True):
 	message = str(exc) or exc.__class__.__name__
 
 	if interactive:
 		_update_entry(uuid, status="rejected", message=message)
 		# Commit the rejection before acking it (design §5.9).
-		frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
+		if commit:
+			frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
 		return _result(uuid, "rejected", message=message)
 
 	warning_name = warnings.raise_warning(
@@ -531,7 +536,8 @@ def _handle_permanent(entry, device, exc, interactive, uuid):
 			details={"undercharge": undercharge},
 		)
 	# Commit the permanent-failure outcome before acking (design §5.9).
-	frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
+	if commit:
+		frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
 	return _result(uuid, "held", message=message)
 
 
@@ -578,9 +584,16 @@ def ingest_one(
 	accept_till_figures: bool = False,
 	already_locked: bool = False,
 ) -> dict:
-	"""Ingest a single outbox entry, committing it in its own transaction."""
+	"""Ingest a single outbox entry, committing it in its own transaction.
+
+	With already_locked=True the caller holds the entry row lock and owns the
+	transaction. This function then neither commits nor rolls back the outer
+	transaction: it uses a savepoint for the invoice attempt and leaves the
+	final commit to the caller.
+	"""
 	uuid = entry.get("uuid")
 	user = frappe.session.user or "Administrator"
+	caller_transaction = already_locked
 
 	if not already_locked:
 		# 1. Claim the UUID (or leave an existing row untouched); commit so the row
@@ -621,7 +634,8 @@ def ingest_one(
 			(entry.get("device"), cint(entry.get("seq"))),
 			as_dict=True,
 		)
-		frappe.db.rollback()
+		if not caller_transaction:
+			frappe.db.rollback()
 		if not conflict:
 			return _result(uuid, "held", message="Entry could not be stored.")
 		conflict_row = conflict[0]
@@ -646,7 +660,8 @@ def ingest_one(
 			dedupe_key=f"seq_reuse:{device.name}:{cint(entry.get('seq'))}",
 		)
 		# Commit the seq_reuse warning before acking held (design §5.9/§5.10).
-		frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
+		if not caller_transaction:
+			frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
 		return _result(uuid, "held", message=message)
 
 	row = rows[0]
@@ -655,11 +670,12 @@ def ingest_one(
 	# outcome, a different one is a duplicate-UUID conflict. A voided tombstone
 	# has no authoritative payload yet, so a late original always reads voided.
 	if row.get("status") == "voided":
-		frappe.db.rollback()
+		if not caller_transaction:
+			frappe.db.rollback()
 		return _stored_outcome(row)
 
 	if row.get("payload_hash") != entry.get("payload_hash"):
-		return _handle_duplicate_payload(entry, row, device, uuid)
+		return _handle_duplicate_payload(entry, row, device, uuid, commit=not caller_transaction)
 
 	if row.get("status") in FINAL_STATUSES:
 		if row.get("status") == "accepted":
@@ -667,12 +683,20 @@ def ingest_one(
 			incoming_reprints = cint(entry.get("reprint_count"))
 			if incoming_reprints > stored_reprints:
 				_update_entry(uuid, reprint_count=incoming_reprints)
-				frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
+				if not caller_transaction:
+					frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
 				return _stored_outcome(dict(row, reprint_count=incoming_reprints))
-		frappe.db.rollback()
+		if not caller_transaction:
+			frappe.db.rollback()
 		return _stored_outcome(row)
 
 	# 4-5. Validate, build, submit and record the accepted outcome atomically.
+	save_point = None
+	if caller_transaction:
+		# Keep the caller's row lock and processing status while undoing any
+		# partial invoice work from a failed attempt.
+		save_point = "pos_outbox_ingest"
+		frappe.db.savepoint(save_point)
 	try:
 		if entry.get("kind") == "void":
 			# Take the device lock before any plain read after step 1's commit:
@@ -685,7 +709,8 @@ def ingest_one(
 			)
 			_validate_void_entry(entry, device, row)
 			_handle_void(entry, device, user, uuid)
-			frappe.db.commit()
+			if not caller_transaction:
+				frappe.db.commit()
 			frappe.clear_messages()
 			return _result(uuid, "accepted")
 
@@ -699,14 +724,20 @@ def ingest_one(
 			_record_offline_warnings(entry, device, invoice, uuid)
 		doc = invoice.as_dict()
 		invoice_name = invoice.name
-		frappe.db.commit()
+		if not caller_transaction:
+			frappe.db.commit()
 		frappe.clear_messages()
 		return _result(uuid, "accepted", invoice=invoice_name, doc=doc)
 	except Exception as exc:
-		frappe.db.rollback()
+		if caller_transaction:
+			frappe.db.rollback(save_point=save_point)
+		else:
+			frappe.db.rollback()
 		kind = classify(exc)
 		if kind == "auth":
 			raise
 		if kind == "transient":
-			return _handle_transient(entry, device, exc, uuid)
-		return _handle_permanent(entry, device, exc, interactive, uuid)
+			return _handle_transient(entry, device, exc, uuid, commit=not caller_transaction)
+		return _handle_permanent(
+			entry, device, exc, interactive, uuid, commit=not caller_transaction
+		)
