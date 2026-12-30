@@ -556,6 +556,10 @@ export function installPosHooks(proto, deps = {}) {
 		}
 	}
 
+	function hasCartItems(ctrl) {
+		return (ctrl?.frm?.doc?.items?.length || 0) > 0;
+	}
+
 	function isOfflineSale() {
 		try {
 			return Boolean(deps.isOfflineSale?.());
@@ -701,6 +705,7 @@ export function installPosHooks(proto, deps = {}) {
 		}
 		ctrl.__outboxCurrent = entry;
 		runtime.offlineGraceCart = false;
+		if (runtime.stopSelling) runtime.stopBlocked = true;
 
 		try {
 			await deps.printTillReceipt?.(entry, copy);
@@ -746,7 +751,7 @@ export function installPosHooks(proto, deps = {}) {
 			await retryAcceptedResolution(ctrl);
 			return;
 		}
-		if (state.stopSelling && state.stopBlocked) {
+		if (state.stopSelling && (state.stopBlocked || !hasCartItems(ctrl))) {
 			ui.msgprint({
 				title: "Till closing",
 				message: MSG.CLOSING_REQUESTED,

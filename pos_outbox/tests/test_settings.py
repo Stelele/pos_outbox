@@ -215,6 +215,10 @@ class TestSettings(IntegrationTestCase):
 		self.assertFalse(outbox_settings.offline_selling_enabled())
 
 	def test_offline_time_limit_hours_precedence(self):
+		if not frappe.db.exists("Company", "_Test Company"):
+			self.skipTest(
+				"requires the erpnext _Test company fixtures that bench run-tests sets up on the site"
+			)
 		frappe.db.set_single_value("POS Settings", "offline_time_limit_hours", 6.0)
 		self.assertEqual(outbox_settings.offline_time_limit_hours(), 6.0)
 		profile_name = "OBOX Settings Profile " + frappe.generate_hash(length=8)

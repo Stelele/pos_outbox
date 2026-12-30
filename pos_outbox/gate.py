@@ -52,10 +52,8 @@ def check_closing(opening_entry: str) -> dict:
 		frappe.throw(_("POS Opening Entry {0} not found.").format(opening_entry))
 
 	if not opening.outbox_closing_requested_at:
-		request_close(opening_entry)
-		opening.outbox_closing_requested_at = frappe.db.get_value(
-			"POS Opening Entry", opening_entry, "outbox_closing_requested_at"
-		)
+		# Read-only: without a close request the gate is not active.
+		return {"clear": True, "blocking": []}
 	requested_at = get_datetime(opening.outbox_closing_requested_at)
 
 	closed_without = {
@@ -157,6 +155,8 @@ def close_without_device(opening_entry: str, device: str, note: str) -> None:
 		frappe.throw(_("A note is required to close without a till."))
 
 	entries = _closed_without(opening_entry)
+	if any(isinstance(entry, dict) and entry.get("device") == device for entry in entries):
+		return
 	entries.append(
 		{
 			"device": device,

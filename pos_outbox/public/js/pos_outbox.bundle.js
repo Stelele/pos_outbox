@@ -14,6 +14,7 @@ import { Sender } from "./pos_outbox/sender.js";
 import { installTransport, READ_ALLOW_LIST } from "./pos_outbox/transport.js";
 import { MSG } from "./pos_outbox/messages.js";
 import { installPosHooks } from "./pos_outbox/pos_hooks.js";
+import { installClosingEscape } from "./pos_outbox/closing_escape.js";
 import { createCartGuard } from "./pos_outbox/cart_guard.js";
 import { createChip } from "./pos_outbox/chip.js";
 import { classifyFailure } from "./pos_outbox/classify.js";
@@ -25,7 +26,6 @@ import {
 	printTillReceipt,
 	renderTillReceipt,
 } from "./pos_outbox/till_receipt.js";
-import { installTransferButtons } from "./pos_outbox/transfer.js";
 
 const BUILD = "0.0.1";
 const DEVICE_STORAGE_KEY = "pos_outbox.device_uuid";
@@ -214,6 +214,9 @@ function initPosOutbox() {
 	if (globalThis.__pos_outbox_bootstrapped) return;
 	globalThis.__pos_outbox_bootstrapped = true;
 
+	// Register on the desk form before the config fetch resolves so the
+	// button is available when a closing entry opens straight away.
+	installClosingEscape(globalThis.frappe);
 	const configPromise = fetchTillConfig();
 	const erpnext = (globalThis.erpnext = globalThis.erpnext || {});
 	const POS = (erpnext.PointOfSale = erpnext.PointOfSale || {});
@@ -389,12 +392,6 @@ function initPosOutbox() {
 			outbox,
 			getCopy: () => runtime.tillCopy,
 		});
-		const transferButtons = installTransferButtons({
-			outbox,
-			doc: globalThis.document,
-			win: globalThis.window,
-		});
-
 		function tillCopyRpc(method, args) {
 			return new Promise((resolve, reject) => {
 				let settled = false;
@@ -681,9 +678,6 @@ function initPosOutbox() {
 		function handleHeartbeatMessage(message) {
 			if (message.stop_selling && !runtime.stopSelling) {
 				runtime.stopSelling = true;
-				const current = globalThis.cur_pos;
-				const hasItems = (current?.frm?.doc?.items?.length || 0) > 0;
-				runtime.stopBlocked = !hasItems;
 				try {
 					frappe?.show_alert?.(
 						{
@@ -1008,8 +1002,6 @@ function initPosOutbox() {
 			isOfflineSale: () => offlineSellingAvailable() && health.state !== "online",
 			offlineClock: clock,
 			tillCopy: () => runtime.tillCopy,
-			transferButtons,
-			installTransferButtons,
 			printTillReceipt: (entry, copy) => printTillReceipt(renderTillReceipt(entry, copy)),
 			onOfflineSaleCommitted: async (entry) => {
 				try {
@@ -1037,7 +1029,6 @@ function initPosOutbox() {
 				clearInterval(clockWatchTimer);
 				clearInterval(copyRefreshTimer);
 				reprintButton?.destroy?.();
-				transferButtons?.destroy?.();
 				sender.stop();
 			},
 		};
@@ -1082,8 +1073,6 @@ function initPosOutbox() {
 		globalThis.__pos_outbox = {
 			build: BUILD,
 			state: stateView,
-			transferButtons: dependencies.transferButtons || null,
-			installTransferButtons,
 		};
 		const current = globalThis.cur_pos;
 		if (current) {
