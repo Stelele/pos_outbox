@@ -520,6 +520,7 @@ export function installPosHooks(proto, deps = {}) {
 		} catch (error) {
 			console.error("[pos_outbox] reset after recorded result failed", error);
 		}
+		if (runtime.stopSelling) runtime.stopBlocked = true;
 		ctrl.__outboxSubmitting = false;
 		deps.chip?.refresh?.();
 	}

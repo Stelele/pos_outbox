@@ -181,13 +181,16 @@ describe("pos_hooks recorded results", () => {
 		["voided", "Sale voided"],
 		["duplicate_payload", "Sale already recorded"],
 	])("does not restore the cart on %s and starts a fresh invoice", async (status, title) => {
+		const state = { stopSelling: true, stopBlocked: false };
 		const { ctrl, printed, frm } = makeHarness({
+			state,
 			failDocLoad: false,
 			result: { status, message: "Server detail", invoice: null, doc: null },
 		});
 
 		await ctrl.payment.events.submit_invoice();
 
+		expect(state.stopBlocked).toBe(true);
 		const last = printed[printed.length - 1];
 		expect(last.title).toBe(title);
 		expect(last.message).toContain("Server detail");
