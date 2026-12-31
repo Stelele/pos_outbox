@@ -99,6 +99,7 @@ function makeHarness(options = {}) {
 					status: "accepted",
 					invoice: INVOICE,
 					doc: null,
+					...(options.result || {}),
 				});
 			}
 		}),
@@ -113,6 +114,8 @@ function makeHarness(options = {}) {
 			mirror: vi.fn(async () => {}),
 			restore: vi.fn(async () => false),
 			isResetting: () => false,
+			beginReset: vi.fn(),
+			endReset: vi.fn(),
 		},
 		chip: { refresh: vi.fn() },
 		state: options.state || {},
@@ -169,6 +172,32 @@ describe("pos hooks till closing", () => {
 		await stopped.ctrl.payment.events.submit_invoice();
 		expect(stopped.commitSale).not.toHaveBeenCalled();
 		expect(stopped.printed[0].title).toBe("Till closing");
+	});
+});
+
+describe("pos_hooks recorded results", () => {
+	it.each([
+		["held", "Sale held"],
+		["voided", "Sale voided"],
+		["duplicate_payload", "Sale already recorded"],
+	])("does not restore the cart on %s and starts a fresh invoice", async (status, title) => {
+		const state = { stopSelling: true, stopBlocked: false };
+		const { ctrl, printed, frm } = makeHarness({
+			state,
+			failDocLoad: false,
+			result: { status, message: "Server detail", invoice: null, doc: null },
+		});
+
+		await ctrl.payment.events.submit_invoice();
+
+		expect(state.stopBlocked).toBe(true);
+		const last = printed[printed.length - 1];
+		expect(last.title).toBe(title);
+		expect(last.message).toContain("Server detail");
+		expect(frm.refresh_fields).not.toHaveBeenCalled();
+		expect(ctrl.cart.load_invoice).not.toHaveBeenCalled();
+		expect(ctrl.toggle_components).toHaveBeenCalledWith(false);
+		expect(ctrl.__outboxSubmitting).toBe(false);
 	});
 });
 
