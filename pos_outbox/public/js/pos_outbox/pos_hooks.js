@@ -774,10 +774,12 @@ export function installPosHooks(proto, deps = {}) {
 		runtime.offlineGraceCart = false;
 		if (runtime.stopSelling) runtime.stopBlocked = true;
 
-		try {
-			await deps.printTillReceipt?.(entry, copy);
-		} catch (error) {
-			console.error("[pos_outbox] till receipt print failed", error);
+		if (ctrl?.settings?.print_receipt_on_order_complete) {
+			try {
+				await deps.printTillReceipt?.(entry, copy);
+			} catch (error) {
+				console.error("[pos_outbox] till receipt print failed", error);
+			}
 		}
 		try {
 			await deps.onOfflineSaleCommitted?.(entry);
@@ -801,7 +803,10 @@ export function installPosHooks(proto, deps = {}) {
 		try {
 			ui.hideModal();
 			ctrl.toggle_components?.(false);
-			ctrl.make_new_invoice?.();
+			const pending = ctrl.make_new_invoice?.();
+			if (pending && typeof pending.then === "function") await pending;
+			// Return to the selling screen: show the item list and empty cart again.
+			ctrl.toggle_components?.(true);
 		} catch (error) {
 			console.error("[pos_outbox] new invoice after offline sale failed", error);
 		}

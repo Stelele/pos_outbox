@@ -171,6 +171,7 @@ function makeHarness(options = {}) {
 	ctrl.frm = frm;
 	ctrl.pos_profile = "Till 1";
 	ctrl.pos_opening = "POS-OPE-TEST";
+	ctrl.settings = { print_receipt_on_order_complete: options.printOnComplete ?? true };
 	ctrl.toggle_components = vi.fn(() => calls.push("toggle_components"));
 	ctrl.toggle_submitted_invoice_summary = vi.fn();
 	ctrl.cart = { load_invoice: vi.fn(), update_totals_section: vi.fn() };
@@ -263,6 +264,10 @@ describe("pos_hooks offline completion flow", () => {
 			harness.calls.indexOf("make_new_invoice")
 		);
 		expect(harness.ctrl.toggle_components).toHaveBeenCalledWith(false);
+		expect(harness.ctrl.toggle_components).toHaveBeenCalledWith(true);
+		expect(harness.calls.lastIndexOf("toggle_components")).toBeGreaterThan(
+			harness.calls.indexOf("make_new_invoice")
+		);
 		expect(harness.makeNewInvoice).toHaveBeenCalledTimes(1);
 		expect(harness.sender.flushNow).not.toHaveBeenCalled();
 		expect(harness.ctrl.__outboxSubmitting).toBe(false);
@@ -274,6 +279,17 @@ describe("pos_hooks offline completion flow", () => {
 		expect(summary).toBeTruthy();
 		expect(summary.message).toContain("Give this receipt; it syncs when internet returns.");
 		expect(summary.indicator).toBe("green");
+	});
+
+	it("does not auto-print the till receipt when the POS Profile print setting is off", async () => {
+		const harness = makeHarness({ printOnComplete: false });
+
+		await harness.ctrl.payment.events.submit_invoice();
+
+		expect(harness.outbox.commitSale).toHaveBeenCalledTimes(1);
+		expect(harness.printTillReceipt).not.toHaveBeenCalled();
+		expect(harness.onOfflineSaleCommitted).toHaveBeenCalledTimes(1);
+		expect(harness.ctrl.toggle_components).toHaveBeenCalledWith(true);
 	});
 
 	it("blocks a non-cash payment offline with the exact copy and keeps the cart", async () => {
