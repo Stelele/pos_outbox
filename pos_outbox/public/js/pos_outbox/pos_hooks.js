@@ -77,6 +77,7 @@ function buildPayload(doc) {
 		"use_serial_batch_fields",
 		"pricing_rules",
 		"price_list_rate",
+		"max_discount",
 		"discount_percentage",
 		"discount_amount",
 		"margin_type",

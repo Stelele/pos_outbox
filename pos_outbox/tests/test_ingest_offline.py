@@ -71,6 +71,10 @@ class TestIngestOffline(IngestFixtureBed):
 		frappe.db.set_single_value("POS Settings", "offline_time_limit_hours", hours)
 		frappe.db.commit()
 
+	def _restore_item_max_discount(self, value):
+		frappe.db.set_value("Item", self.item_code, "max_discount", value)
+		frappe.db.commit()
+
 	def _warnings(self, uuid, warning_type=None):
 		filters = {"device": self.device_name, "outbox_entry": uuid}
 		if warning_type:
@@ -177,10 +181,52 @@ class TestIngestOffline(IngestFixtureBed):
 		self.assertAlmostEqual(flt(items[0]["amount"]), 20.0, places=2)
 		self.assertEqual(self._warnings(entry["uuid"], "rule_violation"), [])
 
+	def test_offline_missing_captured_price_skips_live_list_limit(self):
+		self.stock_in(self.item_code, 5)
+		self.make_item_price(rate=100)
+		frappe.db.set_value("POS Profile", self.profile.name, "allow_rate_change", 0)
+		payload = self.snapshot()
+		entry = self._offline_entry(seq=1, rate=50, paid=50, payload=payload)
+
+		result = ingest_one(entry, self.device, interactive=False)
+
+		self.assertEqual(result["status"], "accepted")
+		self.assertEqual(self._warnings(entry["uuid"], "rule_violation"), [])
+		rows = self._warnings(entry["uuid"], "price_mismatch")
+		self.assertEqual(len(rows), 1)
+		details = _details(rows[0])
+		items = details["items"] if isinstance(details, dict) else details
+		self.assertEqual(items[0]["direction"], "undercharge")
+
+	def test_offline_uses_captured_max_discount_after_item_change(self):
+		self.stock_in(self.item_code, 5)
+		self.make_item_price(rate=100)
+		previous_max_discount = flt(
+			frappe.db.get_value("Item", self.item_code, "max_discount")
+		)
+		self.addCleanup(self._restore_item_max_discount, previous_max_discount)
+		frappe.db.set_value("Item", self.item_code, "max_discount", 5)
+		frappe.db.set_value(
+			"POS Profile",
+			self.profile.name,
+			{"allow_rate_change": 1, "allow_discount_change": 1},
+		)
+		payload = self.snapshot()
+		payload["items"][0]["price_list_rate"] = 100
+		payload["items"][0]["max_discount"] = 20
+		entry = self._offline_entry(seq=1, rate=80, paid=80, payload=payload)
+
+		result = ingest_one(entry, self.device, interactive=False)
+
+		self.assertEqual(result["status"], "accepted")
+		self.assertEqual(self._warnings(entry["uuid"], "rule_violation"), [])
+
 	def test_offline_undercharge_with_no_rate_change_held(self):
 		self.make_item_price(rate=100)
 		frappe.db.set_value("POS Profile", self.profile.name, "allow_rate_change", 0)
-		entry = self._offline_entry(seq=1, rate=90, paid=90)
+		payload = self.snapshot()
+		payload["items"][0]["price_list_rate"] = 100
+		entry = self._offline_entry(seq=1, rate=90, paid=90, payload=payload)
 
 		result = ingest_one(entry, self.device, interactive=False)
 
