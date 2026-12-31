@@ -325,6 +325,7 @@ describe("offline_responder", () => {
 				uom: "Nos",
 				conversion_factor: 1,
 				price_list_rate: 10,
+				max_discount: 0,
 				rate: 10,
 				warehouse: WAREHOUSE,
 				income_account: "Income - TC",
