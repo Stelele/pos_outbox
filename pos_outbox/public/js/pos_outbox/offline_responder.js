@@ -126,6 +126,14 @@ function conversionFactor(item, uom) {
 	return Number.isFinite(factor) && factor > 0 ? factor : 1;
 }
 
+function itemTaxRateFor(copy, item) {
+	const template = item.item_tax_template;
+	if (!template) return "{}";
+	const rates = copy.item_tax_rates?.[template];
+	if (!rates || typeof rates !== "object") return "{}";
+	return JSON.stringify(rates);
+}
+
 function detailFor(copy, item, options = {}) {
 	const uom = options.uom || item.stock_uom;
 	const factor = conversionFactor(item, uom);
@@ -155,7 +163,7 @@ function detailFor(copy, item, options = {}) {
 		expense_account: item.expense_account ?? null,
 		cost_center: item.cost_center ?? null,
 		item_tax_template: item.item_tax_template ?? null,
-		item_tax_rate: "{}",
+		item_tax_rate: itemTaxRateFor(copy, item),
 		has_batch_no: item.has_batch_no ?? 0,
 		has_serial_no: item.has_serial_no ?? 0,
 		is_stock_item: item.is_stock_item ?? 0,

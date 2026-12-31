@@ -42,7 +42,7 @@ class TestTillCopy(OutboxFixtureBed):
 			self.addCleanup(frappe.delete_doc, "UOM", name, ignore_permissions=True, force=True)
 		return name
 
-	def _create_item(self, item_group, uoms=None):
+	def _create_item(self, item_group, uoms=None, taxes=None):
 		item_code = self._unique("OBOX-TC-Item")
 		frappe.get_doc(
 			{
@@ -54,6 +54,7 @@ class TestTillCopy(OutboxFixtureBed):
 				"is_stock_item": 1,
 				"is_sales_item": 1,
 				"uoms": uoms or [],
+				"taxes": taxes or [],
 			}
 		).insert(ignore_permissions=True)
 		self.addCleanup(
@@ -84,6 +85,34 @@ class TestTillCopy(OutboxFixtureBed):
 			ignore_permissions=True,
 			force=True,
 		)
+
+	def _create_item_tax_template(self, rate=5):
+		account = frappe.db.get_value(
+			"Account",
+			{"company": COMPANY, "is_group": 0, "account_type": "Tax", "disabled": 0},
+			"name",
+		) or frappe.db.get_value(
+			"Account",
+			{"company": COMPANY, "is_group": 0, "root_type": "Expense", "disabled": 0},
+			"name",
+			order_by="creation",
+		)
+		doc = frappe.get_doc(
+			{
+				"doctype": "Item Tax Template",
+				"title": self._unique("OBOX Item Tax Template"),
+				"company": COMPANY,
+				"taxes": [{"tax_type": account, "tax_rate": rate}],
+			}
+		).insert(ignore_permissions=True)
+		self.addCleanup(
+			frappe.delete_doc,
+			"Item Tax Template",
+			doc.name,
+			ignore_permissions=True,
+			force=True,
+		)
+		return doc.name, account
 
 	def _create_tax_template(self):
 		account = frappe.db.get_value(
@@ -338,6 +367,20 @@ class TestTillCopy(OutboxFixtureBed):
 		self.assertTrue(row["account_head"])
 		self.assertEqual(copy["template"]["taxes"], copy["taxes"])
 		# JSON-safe: the whole response must serialise cleanly.
+		frappe.as_json(copy)
+
+	def test_till_copy_includes_item_tax_template_rate_map(self):
+		template, account = self._create_item_tax_template(rate=5)
+		group = self._create_item_group()
+		item = self._create_item(group, taxes=[{"item_tax_template": template}])
+		self.profile.append("item_groups", {"item_group": group})
+		self.profile.save(ignore_permissions=True)
+
+		copy = get_till_copy(self.profile.name)
+		row = next(entry for entry in copy["items"] if entry["item_code"] == item)
+
+		self.assertEqual(row["item_tax_template"], template)
+		self.assertEqual(copy["item_tax_rates"][template], {account: 5.0})
 		frappe.as_json(copy)
 
 	def test_till_copy_stock_snapshot(self):
