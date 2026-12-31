@@ -77,6 +77,7 @@ function buildPayload(doc) {
 		"use_serial_batch_fields",
 		"pricing_rules",
 		"price_list_rate",
+		"max_discount",
 		"discount_percentage",
 		"discount_amount",
 		"margin_type",
@@ -433,6 +434,15 @@ export function installPosHooks(proto, deps = {}) {
 			.join(", ");
 	}
 
+	function printReceiptIfConfigured(ctrl) {
+		if (!ctrl?.settings?.print_receipt_on_order_complete) return;
+		try {
+			ctrl.order_summary?.print_receipt?.();
+		} catch (error) {
+			console.error("[pos_outbox] auto-print failed", error);
+		}
+	}
+
 	function latchAcceptedSale(ctrl, result, entry) {
 		const invoice = result?.invoice || result?.doc?.name || null;
 		const tillReceiptNo = entry?.till_receipt_no || null;
@@ -525,6 +535,7 @@ export function installPosHooks(proto, deps = {}) {
 			try {
 				ctrl.toggle_components?.(false);
 				ctrl.toggle_submitted_invoice_summary?.(true);
+				printReceiptIfConfigured(ctrl);
 				ui.showAlert(
 					translate("POS invoice {0} created successfully", [
 						result.doc?.name || result.invoice,
@@ -991,8 +1002,9 @@ export function installPosHooks(proto, deps = {}) {
 					// Keep whatever the native handler synced.
 				}
 				try {
-					current.toggle_components?.(false);
-					current.toggle_submitted_invoice_summary?.(true);
+					ctrl.toggle_components?.(false);
+					ctrl.toggle_submitted_invoice_summary?.(true);
+					printReceiptIfConfigured(ctrl);
 					ui.showAlert(
 						translate("POS invoice {0} created successfully", [name]),
 						"green",
@@ -1005,7 +1017,7 @@ export function installPosHooks(proto, deps = {}) {
 			}
 			if (Date.now() - startedAt >= 5000) {
 				try {
-					current.toggle_submitted_invoice_summary?.(false);
+					ctrl.toggle_submitted_invoice_summary?.(false);
 				} catch {
 					// Ignore.
 				}

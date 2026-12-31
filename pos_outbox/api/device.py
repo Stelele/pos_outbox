@@ -237,7 +237,6 @@ def register_device(device_uuid: str, pos_profile: str, user_agent: str, persist
 	}
 
 
-@frappe.whitelist()
 def verify_device(device: str, secret: str):
 	"""Return the POS Till Device for a valid current or previous secret."""
 	if not device or not frappe.db.exists("POS Till Device", device):

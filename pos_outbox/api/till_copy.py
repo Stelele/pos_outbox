@@ -317,6 +317,35 @@ def _item_tax_template(
 	return None
 
 
+def _item_tax_rates(templates, company: str) -> dict:
+	"""Map each Item Tax Template to its account-head rate map for this company."""
+	templates = sorted({template for template in templates if template})
+	if not templates:
+		return {}
+	rows = frappe.get_all(
+		"Item Tax Template Detail",
+		filters={"parent": ["in", templates], "parenttype": "Item Tax Template"},
+		fields=["parent", "tax_type", "tax_rate", "not_applicable"],
+		ignore_permissions=True,
+	)
+	accounts = sorted({row.tax_type for row in rows if row.tax_type})
+	account_companies = {}
+	if accounts:
+		for account in frappe.get_all(
+			"Account",
+			filters={"name": ["in", accounts]},
+			fields=["name", "company"],
+			ignore_permissions=True,
+		):
+			account_companies[account.name] = account.company
+	rates: dict[str, dict] = {template: {} for template in templates}
+	for row in rows:
+		if account_companies.get(row.tax_type) != company:
+			continue
+		rates[row.parent][row.tax_type] = "N/A" if cint(row.not_applicable) else flt(row.tax_rate)
+	return rates
+
+
 def _check_pos_profile_access(pos_profile: str) -> None:
 	check_pos_profile_access(pos_profile)
 
@@ -628,6 +657,7 @@ def get_till_copy(pos_profile: str) -> dict:
 	template = _build_template(profile)
 	items = _items_payload(profile, item_groups, configured_groups)
 	item_codes = [row["item_code"] for row in items]
+	item_tax_rates = _item_tax_rates([row.get("item_tax_template") for row in items], profile.company)
 	taxes = template.get("taxes") or []
 
 	return {
@@ -638,6 +668,7 @@ def get_till_copy(pos_profile: str) -> dict:
 		"profile": _profile_payload(profile, template, item_groups),
 		"template": template,
 		"items": items,
+		"item_tax_rates": item_tax_rates,
 		"taxes": taxes,
 		"customers": _customers_payload(),
 		"stock": _stock_payload(profile, item_codes),
