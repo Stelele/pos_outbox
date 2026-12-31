@@ -738,6 +738,4 @@ def ingest_one(
 			raise
 		if kind == "transient":
 			return _handle_transient(entry, device, exc, uuid, commit=not caller_transaction)
-		return _handle_permanent(
-			entry, device, exc, interactive, uuid, commit=not caller_transaction
-		)
+		return _handle_permanent(entry, device, exc, interactive, uuid, commit=not caller_transaction)

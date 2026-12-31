@@ -201,9 +201,7 @@ class TestIngestOffline(IngestFixtureBed):
 	def test_offline_uses_captured_max_discount_after_item_change(self):
 		self.stock_in(self.item_code, 5)
 		self.make_item_price(rate=100)
-		previous_max_discount = flt(
-			frappe.db.get_value("Item", self.item_code, "max_discount")
-		)
+		previous_max_discount = flt(frappe.db.get_value("Item", self.item_code, "max_discount"))
 		self.addCleanup(self._restore_item_max_discount, previous_max_discount)
 		frappe.db.set_value("Item", self.item_code, "max_discount", 5)
 		frappe.db.set_value(
