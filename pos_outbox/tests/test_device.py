@@ -243,6 +243,9 @@ class TestDevice(OutboxFixtureBed):
 		with self.assertRaises(frappe.AuthenticationError):
 			verify_device(registration["device"], "not-the-real-secret")
 
+	def test_verify_device_is_not_a_whitelisted_endpoint(self):
+		self.assertNotIn(verify_device, frappe.whitelisted)
+
 	def test_heartbeat_upserts_device_session(self):
 		registration = self._register(self._new_uuid())
 		opening_entry = self.open_pos()
