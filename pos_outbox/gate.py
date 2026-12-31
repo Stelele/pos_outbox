@@ -119,8 +119,14 @@ def validate_closing(doc, method=None) -> None:
 	"""POS Closing Entry.validate hook: refuse while any till is still sending sales."""
 	if outbox_mode() == "Off":
 		return
+	# Draft saves must stay side-effect free: do not request the close or
+	# block a draft. The gate runs only when the closing entry is submitted.
+	if cint(doc.get("docstatus")) != 1:
+		return
 
 	opening_entry = doc.get("pos_opening_entry")
+	if not opening_entry:
+		return
 	request_close(opening_entry)
 	result = check_closing(opening_entry)
 	if result["clear"]:

@@ -126,6 +126,14 @@ function conversionFactor(item, uom) {
 	return Number.isFinite(factor) && factor > 0 ? factor : 1;
 }
 
+function itemTaxRateFor(copy, item) {
+	const template = item.item_tax_template;
+	if (!template) return "{}";
+	const rates = copy.item_tax_rates?.[template];
+	if (!rates || typeof rates !== "object") return "{}";
+	return JSON.stringify(rates);
+}
+
 function detailFor(copy, item, options = {}) {
 	const uom = options.uom || item.stock_uom;
 	const factor = conversionFactor(item, uom);
@@ -143,6 +151,7 @@ function detailFor(copy, item, options = {}) {
 		conversion_factor: factor,
 		price_list_rate: rate,
 		base_price_list_rate: rate,
+		max_discount: item.max_discount ?? 0,
 		rate,
 		base_rate: rate,
 		qty,
@@ -154,7 +163,7 @@ function detailFor(copy, item, options = {}) {
 		expense_account: item.expense_account ?? null,
 		cost_center: item.cost_center ?? null,
 		item_tax_template: item.item_tax_template ?? null,
-		item_tax_rate: "{}",
+		item_tax_rate: itemTaxRateFor(copy, item),
 		has_batch_no: item.has_batch_no ?? 0,
 		has_serial_no: item.has_serial_no ?? 0,
 		is_stock_item: item.is_stock_item ?? 0,
@@ -364,6 +373,7 @@ export function createOfflineResponder({ tillCopy, outbox, getProfile } = {}) {
 			"conversion_factor",
 			"price_list_rate",
 			"base_price_list_rate",
+			"max_discount",
 			"rate",
 			"base_rate",
 			"warehouse",
@@ -459,6 +469,7 @@ export function createOfflineResponder({ tillCopy, outbox, getProfile } = {}) {
 				stock_qty: qty * factor,
 				price_list_rate: rate,
 				base_price_list_rate: rate,
+				max_discount: item.max_discount ?? 0,
 				rate,
 				base_rate: rate,
 				discount_percentage: 0,

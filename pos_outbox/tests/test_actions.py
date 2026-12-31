@@ -180,6 +180,61 @@ class TestActions(IngestFixtureBed):
 		self.assertIsNotNone(warning_row.resolved_at)
 		self.assertEqual(warning_row.pos_invoice, invoice.name)
 
+	def test_release_held_keeps_entry_lock(self):
+		frappe.db.set_value("Item", self.item_code, "disabled", 1)
+		self.addCleanup(self._enable_item)
+		entry = self.make_entry(seq=1)
+		result = ingest_one(entry, self.device, interactive=False)
+		self.assertEqual(result["status"], "held")
+		warning = self._held_warning(entry)
+		frappe.db.set_value("Item", self.item_code, "disabled", 0)
+		frappe.db.commit()
+
+		with patch.object(actions, "ingest_one", wraps=ingest_one) as wrapped:
+			released = actions.release_held(warning)
+
+		self.assertEqual(released["status"], "released")
+		self.assertTrue(wrapped.call_args.kwargs["already_locked"])
+
+	def test_release_held_restores_held_without_retrying_locked_entry(self):
+		frappe.db.set_value("Item", self.item_code, "disabled", 1)
+		self.addCleanup(self._enable_item)
+		entry = self.make_entry(seq=1)
+		result = ingest_one(entry, self.device, interactive=False)
+		self.assertEqual(result["status"], "held")
+		warning = self._held_warning(entry)
+
+		in_progress = {"uuid": entry["uuid"], "status": "in_progress", "message": "busy"}
+		with patch.object(actions, "ingest_one", return_value=in_progress) as mocked:
+			result = actions.release_held(warning)
+
+		self.assertEqual(mocked.call_count, 1)
+		self.assertEqual(result["status"], "open")
+		self.assertEqual(
+			frappe.db.get_value("POS Outbox Entry", entry["uuid"], "status"), "held"
+		)
+		self.assertEqual(frappe.db.get_value("POS Sync Warning", warning, "status"), "open")
+
+	def test_release_held_failure_keeps_warning_open_and_entry_held(self):
+		frappe.db.set_value("Item", self.item_code, "disabled", 1)
+		self.addCleanup(self._enable_item)
+		entry = self.make_entry(seq=1)
+		result = ingest_one(entry, self.device, interactive=False)
+		self.assertEqual(result["status"], "held")
+		warning = self._held_warning(entry)
+
+		# The item stays disabled, so the release attempt fails again.
+		result = actions.release_held(warning)
+
+		self.assertEqual(result["status"], "open")
+		self.assertEqual(
+			frappe.db.get_value("POS Outbox Entry", entry["uuid"], "status"), "held"
+		)
+		self.assertEqual(
+			frappe.db.count("POS Invoice", {"pos_outbox_id": entry["uuid"]}), 0
+		)
+		self.assertEqual(frappe.db.get_value("POS Sync Warning", warning, "status"), "open")
+
 	def test_post_without_open_session_errors(self):
 		entry = self.make_entry(seq=1)
 		self._close_opening_directly()

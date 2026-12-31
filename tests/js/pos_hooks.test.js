@@ -201,6 +201,115 @@ describe("pos_hooks recorded results", () => {
 	});
 });
 
+describe("pos_hooks payload fields", () => {
+	it("keeps return, loyalty, coupon, sales_order and tax rows in the payload", async () => {
+		const { ctrl, commitSale, frm } = makeHarness({ failDocLoad: false });
+		Object.assign(frm.doc, {
+			is_return: 1,
+			return_against: "ACC-PINV-2026-TEST-0",
+			coupon_code: "SAVE10",
+			loyalty_points: 10,
+			loyalty_amount: 5,
+			redeem_loyalty_points: 1,
+			loyalty_program: "Loyalty Program",
+			loyalty_redemption_account: "Loyalty - TC",
+			loyalty_redemption_cost_center: "Main - TC",
+			taxes: [
+				{
+					doctype: "Sales Taxes and Charges",
+					name: "tax-row-1",
+					charge_type: "Actual",
+					account_head: "Freight - TC",
+					cost_center: "Main - TC",
+					description: "Freight",
+					rate: 0,
+					tax_amount: 5,
+				},
+			],
+		});
+		frm.doc.items[0].sales_order = "SAL-ORD-2026-0001";
+		frm.doc.items[0].so_detail = "SO-DET-0001";
+		frm.doc.items[0].item_tax_template = "VAT 5";
+		frm.doc.items[0].item_tax_rate = '{"VAT - TC":5}';
+
+		await ctrl.payment.events.submit_invoice();
+
+		const payload = commitSale.mock.calls[0][0].payload;
+		expect(payload).toMatchObject({
+			is_return: 1,
+			return_against: "ACC-PINV-2026-TEST-0",
+			coupon_code: "SAVE10",
+			loyalty_points: 10,
+			loyalty_amount: 5,
+			redeem_loyalty_points: 1,
+			loyalty_program: "Loyalty Program",
+			loyalty_redemption_account: "Loyalty - TC",
+			loyalty_redemption_cost_center: "Main - TC",
+		});
+		expect(payload.items[0]).toMatchObject({
+			sales_order: "SAL-ORD-2026-0001",
+			so_detail: "SO-DET-0001",
+			item_tax_template: "VAT 5",
+			item_tax_rate: '{"VAT - TC":5}',
+		});
+		expect(payload.taxes).toEqual([
+			{
+				charge_type: "Actual",
+				account_head: "Freight - TC",
+				cost_center: "Main - TC",
+				description: "Freight",
+				rate: 0,
+				tax_amount: 5,
+			},
+		]);
+	});
+});
+
+describe("pos_hooks print and summary", () => {
+	it("auto-prints an accepted online sale when print_receipt_on_order_complete is set", async () => {
+		const { ctrl } = makeHarness({ failDocLoad: false });
+		ctrl.settings = { print_receipt_on_order_complete: true };
+		ctrl.order_summary = { print_receipt: vi.fn() };
+
+		await ctrl.payment.events.submit_invoice();
+
+		expect(ctrl.order_summary.print_receipt).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not auto-print when print_receipt_on_order_complete is off", async () => {
+		const { ctrl } = makeHarness({ failDocLoad: false });
+		ctrl.settings = { print_receipt_on_order_complete: false };
+		ctrl.order_summary = { print_receipt: vi.fn() };
+
+		await ctrl.payment.events.submit_invoice();
+
+		expect(ctrl.order_summary.print_receipt).not.toHaveBeenCalled();
+	});
+
+	it("uses controller methods for a submitted draft and auto-prints", async () => {
+		vi.useFakeTimers();
+		try {
+			const { ctrl, frappe, frm } = makeHarness({ failDocLoad: false });
+			frm.doc.__islocal = 0;
+			frm.doc.name = "ACC-PINV-DRAFT-1";
+			ctrl.settings = { print_receipt_on_order_complete: true };
+			ctrl.order_summary = { print_receipt: vi.fn() };
+			ctrl.toggle_components = vi.fn();
+			ctrl.toggle_submitted_invoice_summary = vi.fn();
+			frappe.db.get_value = vi.fn((doctype, name, field, callback) => callback(1));
+
+			ctrl.payment.events.submit_invoice();
+			await vi.advanceTimersByTimeAsync(800);
+
+			expect(ctrl.toggle_components).toHaveBeenCalledWith(false);
+			expect(ctrl.toggle_submitted_invoice_summary).toHaveBeenCalledWith(true);
+			expect(ctrl.order_summary.print_receipt).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
+
 describe("pos_hooks accepted-sale latch", () => {
 	it("an accepted-but-unresolved sale cannot be resubmitted and retries doc resolution instead", async () => {
 		const { ctrl, frappe, printed, commitSale, getDocDb, invoiceDoc } = makeHarness();

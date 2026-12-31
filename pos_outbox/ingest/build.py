@@ -77,7 +77,7 @@ def _price_list_rate(doc, item, profile):
 	return flt(get_price_list_rate_for(ctx, item.item_code))
 
 
-def _validate_price_limits(doc, profile, payload_items):
+def _validate_price_limits(doc, profile, payload_items, offline=False):
 	allow_rate_change = cint(profile.get("allow_rate_change"))
 	allow_discount_change = cint(profile.get("allow_discount_change"))
 	undercharge = 0.0
@@ -88,8 +88,20 @@ def _validate_price_limits(doc, profile, payload_items):
 		item_code = row.item_code
 		qty = flt(row.qty)
 		rate = flt(row.rate)
-		list_rate = _price_list_rate(doc, row, profile)
-		max_discount = flt(frappe.db.get_value("Item", item_code, "max_discount"))
+		if offline:
+			# Offline sales were priced from the server-built till copy. The
+			# authenticated device sends that captured list rate and max discount
+			# in the payload; the payload is the trust boundary for this historical
+			# baseline. Do not re-read live pricing here: a price or max_discount
+			# change made while the till was offline must not hold an already-
+			# completed sale. Any difference from the live price list is reported
+			# separately as a price_mismatch warning.
+			captured_rate = payload_item.get("price_list_rate")
+			list_rate = flt(captured_rate) if captured_rate is not None else 0.0
+			max_discount = flt(payload_item.get("max_discount"))
+		else:
+			list_rate = _price_list_rate(doc, row, profile)
+			max_discount = flt(frappe.db.get_value("Item", item_code, "max_discount"))
 		if max_discount:
 			item_max_discounts.append(max_discount)
 
@@ -307,8 +319,12 @@ def build_invoice(
 
 	if offline:
 		_validate_offline_payments(doc, profile)
+		# Offline price limits enforce the till copy's captured max_discount in
+		# _validate_price_limits; skip ERPNext's live Item.max_discount check so
+		# a change made while the till was offline cannot hold the sale.
+		doc.validate_max_discount = lambda: None
 
-	_validate_price_limits(doc, profile, payload.get("items") or [])
+	_validate_price_limits(doc, profile, payload.get("items") or [], offline=offline)
 
 	doc.insert(ignore_permissions=True)
 	# Frappe overwrites owner with the session user on insert; ERPNext's POS
