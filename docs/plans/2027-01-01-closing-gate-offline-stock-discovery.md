@@ -1,13 +1,12 @@
 # Closing gate + offline stock bugs — discovery log and working design
 
-**Status:** investigation complete; implementation not started.
+**Status:** implemented 2027-01-01; Python gate/device/action tests, JS tests and the new browser acceptance pass. Existing browser suites pass except scenarios constrained by local midnight, the removed export/import toolbar buttons, and an unaccepted new rapid-succession scenario (see §9).
 **Branch:** `fix/closing-gate-offline-stock` (off `version-16` at `1e7bc3b`).
 **Base commit:** `1e7bc3b fix(pos): treat held, voided and duplicate results as recorded (#23)`.
 **Working tree at start:** clean.
 
-> This is a working handover written 2027-01-01 so work can resume if the session runs out of
-> usage. It records confirmed root causes, constraints from existing tests/design, and the
-> proposed implementation direction. Nothing below is implemented yet.
+> Working handover written 2027-01-01. The implementation is in the "Implemented" section at
+> the end; the investigation below is kept as the record of why.
 
 ---
 
@@ -497,3 +496,63 @@ JS stock expectations currently encoding old behavior to reconcile in
   `check_stock_availability` in `pos_hooks.js` given ERPNext skips checks when
   `allow_negative_stock=1`.
 - Exact user-facing stock refusal message (add to `messages.js`).
+
+---
+
+## 9. Implemented (2027-01-01)
+
+Decisions taken for the open questions in §8:
+
+- **Session end marker:** `POS Device Session` gains `ended_at` (Datetime) and `end_reason`
+  (Data). Ended sessions are kept for audit and skipped by `check_closing`.
+- **What "no unsynced sales" means:** session counters `waiting_count == 0`,
+  `highest_seq_created == highest_seq_accepted`, **and** no `POS Outbox Entry` for that
+  device/opening in `processing` or `pending`. A session is also ended on submit only when
+  its latest `last_seen` is within 90 s (online). `held` sales are still allowed at closing
+  (design decision 21).
+- **Submit flow:** the existing `POS Closing Entry.validate` hook (runs on submit, never on
+  drafts) calls `request_close`, then `end_synced_sessions` (ends every online, synced session
+  on the opening — shared openings end all synced online devices in one pass), then
+  `check_closing`. No separate `before_submit` hook was added: the server cannot send a
+  heartbeat to the till, so it uses the latest heartbeat and the outbox rows. `api.gate.can_close`
+  does the same for `pos_auto_close`.
+- **Silent/dead tills:** still block. Manager `close_without_device` now also ends that device's
+  session (`end_reason = "closed_without_device"`), so the existing UI path is the clean
+  session-ending path. If an ended session heartbeats again with waiting or unaccepted sales,
+  `heartbeat` reopens it (`ended_at = null`) so the gate protects those sales.
+- **Heartbeat validation:** rejects an `opening_entry` whose POS Profile differs from the
+  device's profile (missing opening still tolerated).
+- **Device identity:** the browser UUID is stored per profile
+  (`pos_outbox.device_uuid.<profile>`); `register_device` is unchanged.
+- **Offline reservation statuses:** `pending`, `held`, and `accepted` entries whose
+  `resolved_at` is after the till copy's `captured_at` reserve stock. `void`, `rejected`,
+  `voided`, `duplicate_payload` and pre-snapshot `accepted` entries reserve nothing.
+  `markResult` records `resolved_at`; `Outbox.allEntries()` reads all entries (offline
+  responder and submit guard fall back to `pending(MAX)` when only `pending` exists).
+- **Stock enforcement:** `get_items` and `get_stock_availability` subtract reservations;
+  `get_stock_availability` returns `false` for `is_negative_stock_allowed` while offline;
+  `submitOfflineViaOutbox` refuses a cart whose stock items exceed known stock left, using
+  `MSG.STOCK_OFFLINE` ("Not enough stock offline — {0} has only {1} left."). Items without
+  stock data in the copy are never blocked; server ingest keeps `negative_stock` warnings.
+- **Design decision 15** is annotated in the design doc: server accepts negative stock and
+  warns; the offline till refuses only known local oversell.
+
+**Files changed:** `pos_outbox/gate.py`, `pos_outbox/api/device.py`, `pos_outbox/api/gate.py`,
+`pos_outbox/pos_outbox/doctype/pos_device_session/pos_device_session.json`,
+`pos_outbox/public/js/pos_outbox/offline_responder.js`, `outbox_store.js`,
+`pos_outbox/public/js/pos_outbox/pos_hooks.js`, `pos_outbox/public/js/pos_outbox/messages.js`,
+`pos_outbox/public/js/pos_outbox.bundle.js`, tests in `pos_outbox/tests/test_gate.py`,
+`test_device.py`, `tests/js/offline_responder.test.js`, `tests/js/offline_flow.test.js`, and
+the design doc.
+
+**Verification:** `bench --site posnet.localhost migrate` (new session fields),
+`run-tests --module test_gate` (20 OK), `test_device` (26 OK), `test_actions` (18 OK),
+`npx vitest run` (210 OK), `bench build --app pos_outbox`. Browser acceptance on
+`posnet.localhost` in Chrome and Firefox: new `pos-netlab/fixes_acceptance.mjs` 2/2 OK in each
+browser (offline stock guard + closing ends session); `outbox_acceptance.mjs` 13/13 OK in each
+browser after an isolated rerun of the known intermittent session-expiry scenario;
+`offline_acceptance.mjs` scenarios 1–5, 7, 8, 11 OK in both browsers, with scenario 6 constrained
+by local midnight, scenario 9 blocked by the removed export/import toolbar buttons, and scenario
+12 not accepted; details in `docs/netlab/FINDINGS.md`. Review findings (OCR) not yet run.
+
+**Remaining / follow-up:** OCR review; PR to `version-16`.

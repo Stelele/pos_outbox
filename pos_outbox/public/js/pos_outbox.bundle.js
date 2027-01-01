@@ -195,18 +195,21 @@ async function rpcFetch(method, args, timeoutMs = SENDER_TIMEOUT_MS) {
 	}
 }
 
-let memoryDeviceUuid = null;
+const memoryDeviceUuids = new Map();
 
-function getDeviceUuid() {
+// The device UUID is kept per POS profile so a browser used with two profiles
+// registers one till device for each profile instead of sharing the first one.
+function getDeviceUuid(profile) {
+	const key = profile ? `${DEVICE_STORAGE_KEY}.${profile}` : DEVICE_STORAGE_KEY;
 	try {
-		const stored = globalThis.localStorage?.getItem(DEVICE_STORAGE_KEY);
+		const stored = globalThis.localStorage?.getItem(key);
 		if (stored) return stored;
 		const value = newId();
-		globalThis.localStorage?.setItem(DEVICE_STORAGE_KEY, value);
+		globalThis.localStorage?.setItem(key, value);
 		return value;
 	} catch {
-		if (!memoryDeviceUuid) memoryDeviceUuid = newId();
-		return memoryDeviceUuid;
+		if (!memoryDeviceUuids.has(key)) memoryDeviceUuids.set(key, newId());
+		return memoryDeviceUuids.get(key);
 	}
 }
 
@@ -613,7 +616,7 @@ function initPosOutbox() {
 					const response = await rpcFetch(
 						"pos_outbox.api.device.register_device",
 						{
-							device_uuid: getDeviceUuid(),
+							device_uuid: getDeviceUuid(profile),
 							pos_profile: profile,
 							user_agent: globalThis.navigator?.userAgent || "",
 							persisted: runtime.persisted ? 1 : 0,
@@ -904,7 +907,7 @@ function initPosOutbox() {
 					const response = await rpcFetch(
 						"pos_outbox.api.device.register_device",
 						{
-							device_uuid: getDeviceUuid(),
+							device_uuid: getDeviceUuid(profile),
 							pos_profile: profile,
 							user_agent: globalThis.navigator?.userAgent || "",
 							persisted: runtime.persisted ? 1 : 0,

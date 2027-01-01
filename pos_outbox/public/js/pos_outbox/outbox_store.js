@@ -360,6 +360,10 @@ export class Outbox {
 		});
 	}
 
+	async allEntries() {
+		return this._allEntries();
+	}
+
 	async incrementReprint(uuid) {
 		if (!uuid) throw new Error("outbox_entry_not_found");
 		return await runTransaction(
@@ -437,6 +441,7 @@ export class Outbox {
 					}
 					try {
 						entry.status = status;
+						entry.resolved_at = new Date().toISOString();
 						if (result && typeof result === "object") {
 							if (result.invoice !== undefined)
 								entry.pos_invoice = result.invoice ?? null;

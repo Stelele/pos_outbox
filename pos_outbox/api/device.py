@@ -290,6 +290,18 @@ def heartbeat(
 ) -> dict:
 	"""Record device state for an opening and rotate the device secret."""
 	device_doc = verify_device(device, secret)
+	opening_profile = (
+		frappe.db.get_value("POS Opening Entry", opening_entry, "pos_profile")
+		if opening_entry
+		else None
+	)
+	if opening_profile and opening_profile != device_doc.pos_profile:
+		frappe.throw(
+			_("Opening Entry {0} does not belong to this till's POS Profile.").format(
+				opening_entry
+			),
+			frappe.ValidationError,
+		)
 	# Serialize with other slot assignments for this profile; lock the profile
 	# before writing the device row (consistent lock order: profile -> device).
 	_lock_profile(device_doc.pos_profile)
@@ -388,14 +400,19 @@ def heartbeat(
 
 	session_name = frappe.db.exists("POS Device Session", {"device": device, "opening_entry": opening_entry})
 	if session_name:
-		existing_created = cint(
-			frappe.db.get_value("POS Device Session", session_name, "highest_seq_created")
+		existing_session = frappe.db.get_value(
+			"POS Device Session",
+			session_name,
+			["highest_seq_created", "ended_at"],
+			as_dict=True,
 		)
+		existing_created = cint(existing_session.highest_seq_created)
+		new_created = max(existing_created, highest_seq_created)
 		session_values = {
 			"last_seen": server_time,
 			"waiting_count": waiting_count,
 			"waiting_amount": waiting_amount,
-			"highest_seq_created": max(existing_created, highest_seq_created),
+			"highest_seq_created": new_created,
 			"highest_seq_accepted": highest_seq_accepted,
 			"oldest_waiting": oldest_waiting,
 			"time_limit_anchor": server_time,
@@ -404,6 +421,10 @@ def heartbeat(
 		}
 		if acked_stop_at:
 			session_values["acked_stop_at"] = acked_stop_at
+		# An ended till that is still selling must block the gate again.
+		if existing_session.ended_at and (waiting_count > 0 or new_created != highest_seq_accepted):
+			session_values["ended_at"] = None
+			session_values["end_reason"] = None
 		frappe.db.set_value(
 			"POS Device Session",
 			session_name,

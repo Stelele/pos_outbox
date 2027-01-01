@@ -595,6 +595,34 @@ class TestDevice(OutboxFixtureBed):
 		self.assertEqual(datetime.fromisoformat(valid["day_end"]).hour, 0)
 		self.assertEqual(datetime.fromisoformat(valid["day_end"]).minute, 0)
 
+	def test_heartbeat_rejects_opening_of_another_profile(self):
+		second_profile = self._create_profile_for_company("_Test Company 1")
+		registration = self._register(self._new_uuid())
+		opening = frappe.get_doc(
+			{
+				"doctype": "POS Opening Entry",
+				"pos_profile": second_profile.name,
+				"user": self.cashier,
+				"company": "_Test Company 1",
+				"period_start_date": get_datetime(),
+				"balance_details": [{"mode_of_payment": "Cash"}],
+			}
+		).insert(ignore_permissions=True)
+		self.addCleanup(
+			frappe.delete_doc, "POS Opening Entry", opening.name, ignore_permissions=True, force=True
+		)
+
+		with self.assertRaises(frappe.ValidationError) as raised:
+			self._heartbeat(registration, opening.name)
+		self.assertIn("does not belong to this till's POS Profile", str(raised.exception))
+		self.assertEqual(
+			frappe.db.count(
+				"POS Device Session",
+				{"device": registration["device"], "opening_entry": opening.name},
+			),
+			0,
+		)
+
 	def test_heartbeat_clock_tamper_raises_warning_once(self):
 		registration = self._register(self._new_uuid())
 		opening_entry = self.open_pos()

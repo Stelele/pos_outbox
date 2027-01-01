@@ -17,7 +17,9 @@
   "acked_stop_at",
   "time_limit_anchor",
   "delivered_limit_hours",
-  "day_end"
+  "day_end",
+  "ended_at",
+  "end_reason"
  ],
  "fields": [
   {
@@ -89,6 +91,18 @@
    "fieldname": "day_end",
    "fieldtype": "Datetime",
    "label": "Day End"
+  },
+  {
+   "fieldname": "ended_at",
+   "fieldtype": "Datetime",
+   "label": "Ended At",
+   "read_only": 1
+  },
+  {
+   "fieldname": "end_reason",
+   "fieldtype": "Data",
+   "label": "End Reason",
+   "read_only": 1
   }
  ],
  "index_web_pages_for_search": 0,

@@ -1,10 +1,11 @@
 import json
+import uuid
 
 import frappe
 from frappe.utils import add_to_date, get_datetime, now_datetime
 
 from pos_outbox import gate, tasks
-from pos_outbox.api.device import heartbeat
+from pos_outbox.api.device import heartbeat, register_device
 from pos_outbox.tests.ingest_bed import IngestFixtureBed
 
 
@@ -27,13 +28,76 @@ class TestGate(IngestFixtureBed):
 		self.registration["secret"] = response["secret"]
 		return response
 
-	def _session(self):
+	def _session(self, device=None):
 		return frappe.db.get_value(
 			"POS Device Session",
-			{"device": self.device_name, "opening_entry": self.opening},
-			["name", "acked_stop_at", "waiting_count", "highest_seq_created", "highest_seq_accepted"],
+			{"device": device or self.device_name, "opening_entry": self.opening},
+			[
+				"name",
+				"acked_stop_at",
+				"waiting_count",
+				"highest_seq_created",
+				"highest_seq_accepted",
+				"ended_at",
+				"end_reason",
+			],
 			as_dict=True,
 		)
+
+	def _add_outbox_entry(self, status="processing", seq=1):
+		entry_uuid = str(uuid.uuid4())
+		frappe.get_doc(
+			{
+				"doctype": "POS Outbox Entry",
+				"name": entry_uuid,
+				"device": self.device_name,
+				"seq": seq,
+				"till_receipt_no": f"{self.registration['code']}-{seq:06d}",
+				"user": "Administrator",
+				"opening_entry": self.opening,
+				"pos_profile": self.profile.name,
+				"schema_version": 1,
+				"payload_hash": "0" * 64,
+				"payload": frappe.as_json(self.snapshot()),
+				"mode": "online",
+				"sale_time": now_datetime(),
+				"kind": "sale",
+				"status": status,
+			}
+		).insert(ignore_permissions=True)
+		return entry_uuid
+
+	def _register_other_device(self):
+		device_name = str(uuid.uuid4())
+		registration = register_device(device_name, self.profile.name, "pos_outbox-gate-test")
+
+		def cleanup():
+			frappe.db.rollback()
+			for table in ("POS Sync Warning", "POS Outbox Entry", "POS Device Session"):
+				frappe.db.sql(f"delete from `tab{table}` where device=%s", (device_name,))
+			frappe.db.sql("delete from `tabPOS Till Device` where name=%s", (device_name,))
+			frappe.db.commit()
+
+		self.addCleanup(cleanup)
+		return registration
+
+	def _heartbeat_device(self, registration, **overrides):
+		args = {
+			"device": registration["device"],
+			"secret": registration["secret"],
+			"opening_entry": self.opening,
+			"waiting_count": 0,
+			"waiting_amount": 0.0,
+			"highest_seq_created": 0,
+			"oldest_waiting": None,
+			"build": "test-build",
+			"schema_version": 1,
+			"persisted": 0,
+		}
+		args.update(overrides)
+		response = heartbeat(**args)
+		registration["secret"] = response["secret"]
+		return response
 
 	def test_no_devices_is_clear(self):
 		meta = frappe.get_meta("POS Opening Entry")
@@ -218,3 +282,83 @@ class TestGate(IngestFixtureBed):
 			self.assertEqual(frappe.db.count("POS Sync Warning", {"device": self.device_name}), len(rows))
 		finally:
 			frappe.db.set_single_value("POS Settings", "alert_emails", previous_emails or "")
+
+	def test_submit_ends_synced_online_session_and_allows_close(self):
+		self._heartbeat(waiting_count=0, waiting_amount=0.0, highest_seq_created=0)
+
+		gate.validate_closing(frappe._dict(pos_opening_entry=self.opening, docstatus=1))
+
+		session = self._session()
+		self.assertIsNotNone(session.ended_at)
+		self.assertEqual(session.end_reason, "closed")
+		self.assertEqual(gate.check_closing(self.opening), {"clear": True, "blocking": []})
+
+	def test_submit_blocks_when_unsynced_outbox_entry_exists(self):
+		self._heartbeat(waiting_count=0, waiting_amount=0.0, highest_seq_created=0)
+		self._add_outbox_entry(status="processing")
+
+		with self.assertRaises(frappe.ValidationError) as raised:
+			gate.validate_closing(frappe._dict(pos_opening_entry=self.opening, docstatus=1))
+		self.assertIn("sales waiting to sync", str(raised.exception))
+		self.assertIsNone(self._session().ended_at)
+
+	def test_end_synced_sessions_skips_silent_device(self):
+		self._heartbeat(waiting_count=0, waiting_amount=0.0, highest_seq_created=0)
+		frappe.db.set_value(
+			"POS Device Session",
+			self._session().name,
+			"last_seen",
+			add_to_date(now_datetime(), minutes=-10),
+			update_modified=False,
+		)
+
+		with self.assertRaises(frappe.ValidationError) as raised:
+			gate.validate_closing(frappe._dict(pos_opening_entry=self.opening, docstatus=1))
+		self.assertIn("has not confirmed it stopped selling", str(raised.exception))
+		self.assertIsNone(self._session().ended_at)
+
+	def test_submit_ends_shared_opening_sessions_when_all_synced(self):
+		self._heartbeat(waiting_count=0, waiting_amount=0.0, highest_seq_created=0)
+		other = self._register_other_device()
+		self._heartbeat_device(other, waiting_count=0, highest_seq_created=0)
+
+		gate.validate_closing(frappe._dict(pos_opening_entry=self.opening, docstatus=1))
+
+		self.assertIsNotNone(self._session().ended_at)
+		self.assertIsNotNone(self._session(other["device"]).ended_at)
+		self.assertEqual(gate.check_closing(self.opening), {"clear": True, "blocking": []})
+
+	def test_shared_opening_one_waiting_till_blocks(self):
+		self._heartbeat(waiting_count=0, waiting_amount=0.0, highest_seq_created=0)
+		other = self._register_other_device()
+		self._heartbeat_device(
+			other, waiting_count=1, waiting_amount=50.0, highest_seq_created=1
+		)
+
+		with self.assertRaises(frappe.ValidationError) as raised:
+			gate.validate_closing(frappe._dict(pos_opening_entry=self.opening, docstatus=1))
+		self.assertIn("sales waiting to sync", str(raised.exception))
+		self.assertFalse(gate.check_closing(self.opening)["clear"])
+
+	def test_close_without_device_ends_session(self):
+		gate.request_close(self.opening)
+		self._heartbeat(waiting_count=2, waiting_amount=200.0, highest_seq_created=2)
+
+		gate.close_without_device(self.opening, self.device_name, "Till broken, sales noted")
+
+		session = self._session()
+		self.assertIsNotNone(session.ended_at)
+		self.assertEqual(session.end_reason, "closed_without_device")
+		self.assertEqual(gate.check_closing(self.opening), {"clear": True, "blocking": []})
+
+	def test_heartbeat_reopens_ended_session_with_waiting_sales(self):
+		gate.request_close(self.opening)
+		self._heartbeat(waiting_count=0, waiting_amount=0.0, highest_seq_created=0)
+		gate.validate_closing(frappe._dict(pos_opening_entry=self.opening, docstatus=1))
+		self.assertIsNotNone(self._session().ended_at)
+
+		self._heartbeat(waiting_count=1, waiting_amount=100.0, highest_seq_created=1)
+
+		session = self._session()
+		self.assertIsNone(session.ended_at)
+		self.assertFalse(gate.check_closing(self.opening)["clear"])
