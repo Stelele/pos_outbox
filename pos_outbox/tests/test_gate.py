@@ -331,9 +331,7 @@ class TestGate(IngestFixtureBed):
 	def test_shared_opening_one_waiting_till_blocks(self):
 		self._heartbeat(waiting_count=0, waiting_amount=0.0, highest_seq_created=0)
 		other = self._register_other_device()
-		self._heartbeat_device(
-			other, waiting_count=1, waiting_amount=50.0, highest_seq_created=1
-		)
+		self._heartbeat_device(other, waiting_count=1, waiting_amount=50.0, highest_seq_created=1)
 
 		with self.assertRaises(frappe.ValidationError) as raised:
 			gate.validate_closing(frappe._dict(pos_opening_entry=self.opening, docstatus=1))

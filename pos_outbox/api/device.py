@@ -291,15 +291,11 @@ def heartbeat(
 	"""Record device state for an opening and rotate the device secret."""
 	device_doc = verify_device(device, secret)
 	opening_profile = (
-		frappe.db.get_value("POS Opening Entry", opening_entry, "pos_profile")
-		if opening_entry
-		else None
+		frappe.db.get_value("POS Opening Entry", opening_entry, "pos_profile") if opening_entry else None
 	)
 	if opening_profile and opening_profile != device_doc.pos_profile:
 		frappe.throw(
-			_("Opening Entry {0} does not belong to this till's POS Profile.").format(
-				opening_entry
-			),
+			_("Opening Entry {0} does not belong to this till's POS Profile.").format(opening_entry),
 			frappe.ValidationError,
 		)
 	# Serialize with other slot assignments for this profile; lock the profile

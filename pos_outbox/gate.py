@@ -258,9 +258,7 @@ def close_without_device(opening_entry: str, device: str, note: str) -> None:
 		frappe.throw(_("A note is required to close without a till."))
 
 	entries = _closed_without(opening_entry)
-	already_released = any(
-		isinstance(entry, dict) and entry.get("device") == device for entry in entries
-	)
+	already_released = any(isinstance(entry, dict) and entry.get("device") == device for entry in entries)
 	if not already_released:
 		entries.append(
 			{

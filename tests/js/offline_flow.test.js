@@ -434,7 +434,15 @@ describe("pos_hooks offline completion flow", () => {
 
 	it("blocks an offline sale that exceeds known stock left after local sales", async () => {
 		const tillCopy = makeCopy({
-			items: [{ item_code: "ITEM-1", item_name: "Tea", stock_uom: "Nos", uoms: [], is_stock_item: 1 }],
+			items: [
+				{
+					item_code: "ITEM-1",
+					item_name: "Tea",
+					stock_uom: "Nos",
+					uoms: [],
+					is_stock_item: 1,
+				},
+			],
 			stock: { "Stores - TC": { "ITEM-1": 5 } },
 		});
 		const harness = makeHarness({
@@ -451,7 +459,9 @@ describe("pos_hooks offline completion flow", () => {
 
 		await harness.ctrl.payment.events.submit_invoice();
 
-		expect(blockedMessage(harness)).toContain("Not enough stock offline — Tea has only 1 left.");
+		expect(blockedMessage(harness)).toContain(
+			"Not enough stock offline — Tea has only 1 left."
+		);
 		expect(harness.outbox.commitSale).not.toHaveBeenCalled();
 		expect(harness.makeNewInvoice).not.toHaveBeenCalled();
 		expect(harness.doc).toEqual(before);
@@ -460,15 +470,31 @@ describe("pos_hooks offline completion flow", () => {
 
 	it("blocks when cart rows together exceed known stock left", async () => {
 		const tillCopy = makeCopy({
-			items: [{ item_code: "ITEM-1", item_name: "Tea", stock_uom: "Nos", uoms: [], is_stock_item: 1 }],
+			items: [
+				{
+					item_code: "ITEM-1",
+					item_name: "Tea",
+					stock_uom: "Nos",
+					uoms: [],
+					is_stock_item: 1,
+				},
+			],
 			stock: { "Stores - TC": { "ITEM-1": 3 } },
 		});
 		const harness = makeHarness({ tillCopy });
-		harness.doc.items.push({ item_code: "ITEM-1", item_name: "Tea", qty: 2, rate: 10, uom: "Nos" });
+		harness.doc.items.push({
+			item_code: "ITEM-1",
+			item_name: "Tea",
+			qty: 2,
+			rate: 10,
+			uom: "Nos",
+		});
 
 		await harness.ctrl.payment.events.submit_invoice();
 
-		expect(blockedMessage(harness)).toContain("Not enough stock offline — Tea has only 3 left.");
+		expect(blockedMessage(harness)).toContain(
+			"Not enough stock offline — Tea has only 3 left."
+		);
 		expect(harness.outbox.commitSale).not.toHaveBeenCalled();
 	});
 
@@ -506,7 +532,15 @@ describe("pos_hooks offline completion flow", () => {
 
 	it("allows a sale when the till copy has no stock data for the item", async () => {
 		const tillCopy = makeCopy({
-			items: [{ item_code: "ITEM-1", item_name: "Tea", stock_uom: "Nos", uoms: [], is_stock_item: 1 }],
+			items: [
+				{
+					item_code: "ITEM-1",
+					item_name: "Tea",
+					stock_uom: "Nos",
+					uoms: [],
+					is_stock_item: 1,
+				},
+			],
 			stock: {},
 		});
 		const harness = makeHarness({ tillCopy });
