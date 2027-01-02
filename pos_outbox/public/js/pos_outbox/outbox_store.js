@@ -441,7 +441,11 @@ export class Outbox {
 					}
 					try {
 						entry.status = status;
-						entry.resolved_at = new Date().toISOString();
+						const serverResolvedAt =
+							result && typeof result === "object" ? result.resolved_at : null;
+						entry.resolved_at = Number.isFinite(Date.parse(serverResolvedAt || ""))
+							? serverResolvedAt
+							: new Date().toISOString();
 						if (result && typeof result === "object") {
 							if (result.invoice !== undefined)
 								entry.pos_invoice = result.invoice ?? null;

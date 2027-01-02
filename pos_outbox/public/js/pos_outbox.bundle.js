@@ -202,10 +202,21 @@ const memoryDeviceUuids = new Map();
 function getDeviceUuid(profile) {
 	const key = profile ? `${DEVICE_STORAGE_KEY}.${profile}` : DEVICE_STORAGE_KEY;
 	try {
-		const stored = globalThis.localStorage?.getItem(key);
+		const storage = globalThis.localStorage;
+		const stored = storage?.getItem(key);
 		if (stored) return stored;
+		if (profile) {
+			// Migrate a till registered before per-profile keys: reuse its UUID so the
+			// upgrade does not register a duplicate POS Till Device.
+			const legacy = storage?.getItem(DEVICE_STORAGE_KEY);
+			if (legacy) {
+				storage?.setItem(key, legacy);
+				storage?.removeItem(DEVICE_STORAGE_KEY);
+				return legacy;
+			}
+		}
 		const value = newId();
-		globalThis.localStorage?.setItem(key, value);
+		storage?.setItem(key, value);
 		return value;
 	} catch {
 		if (!memoryDeviceUuids.has(key)) memoryDeviceUuids.set(key, newId());
@@ -701,6 +712,7 @@ function initPosOutbox() {
 							await outbox.markResult(outcome.uuid, {
 								status: outcome.status,
 								invoice: outcome.invoice ?? null,
+								resolved_at: outcome.resolved_at ?? null,
 							});
 						} catch (error) {
 							console.error("[pos_outbox] held outcome markResult failed", error);

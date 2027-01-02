@@ -241,16 +241,21 @@ export function reservedStockQty(entries, itemCode, warehouse) {
 	let total = 0;
 	for (const entry of entries || []) {
 		if (!entry || entry.kind === "void") continue;
+		// A pending or held return has not restocked anything on the server yet, so its
+		// negative quantity must not add local stock that can be sold.
+		const unconfirmed = entry.status === "pending" || entry.status === "held";
 		for (const row of entry?.payload?.items || []) {
 			if (row.item_code !== itemCode) continue;
 			if (row.warehouse && warehouse && row.warehouse !== warehouse) continue;
+			let qty;
 			if (row.stock_qty !== undefined && row.stock_qty !== null && row.stock_qty !== "") {
-				total += Number(row.stock_qty) || 0;
+				qty = Number(row.stock_qty) || 0;
 			} else {
-				const qty = Number(row.qty) || 0;
 				const factor = Number(row.conversion_factor) || 1;
-				total += qty * factor;
+				qty = (Number(row.qty) || 0) * factor;
 			}
+			if (unconfirmed && qty < 0) continue;
+			total += qty;
 		}
 	}
 	return total;

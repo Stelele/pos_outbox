@@ -125,19 +125,31 @@ def _end_session(session_name: str, reason: str) -> None:
 def end_synced_sessions(opening_entry: str, reason: str = "closed") -> list[str]:
 	"""End every online till session on this opening that has no unsynced sales.
 
-	Returns the device names whose sessions were ended. A shared opening ends every device
-	that is online and synced; any till still sending sales is left to block the gate.
+	Returns the POS Device Session names whose sessions were ended. A shared opening ends
+	every device that is online and synced; any till still sending sales is left to block the
+	gate.
 	"""
 	ended = []
 	now_dt = now_datetime()
-	for device_name, session in _latest_sessions(opening_entry).items():
+	for _device_name, session in _latest_sessions(opening_entry).items():
 		if not _is_recently_online(session, now_dt):
 			continue
 		if not _is_synced(session, opening_entry):
 			continue
 		_end_session(session.name, reason)
-		ended.append(device_name)
+		ended.append(session.name)
 	return ended
+
+
+def restore_sessions(session_names: list[str]) -> None:
+	"""Undo provisional session ends when a closing check still has blockers."""
+	for name in session_names or []:
+		frappe.db.set_value(
+			"POS Device Session",
+			name,
+			{"ended_at": None, "end_reason": None},
+			update_modified=False,
+		)
 
 
 def check_closing(opening_entry: str) -> dict:

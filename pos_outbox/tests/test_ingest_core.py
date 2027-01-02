@@ -1,5 +1,6 @@
 import threading
 import time
+from datetime import UTC, datetime
 from unittest.mock import patch
 
 import frappe
@@ -35,6 +36,20 @@ class TestIngestCore(IngestFixtureBed):
 			),
 			1,
 		)
+
+	def test_accepted_result_carries_server_resolved_at(self):
+		entry = self.make_entry(seq=1)
+		before = datetime.now(UTC)
+
+		first = ingest_one(entry, self.device, interactive=False)
+		second = ingest_one(entry, self.device, interactive=False)
+
+		self.assertEqual(first["status"], "accepted")
+		self.assertEqual(second["status"], "accepted")
+		first_at = datetime.fromisoformat(first["resolved_at"].replace("Z", "+00:00"))
+		second_at = datetime.fromisoformat(second["resolved_at"].replace("Z", "+00:00"))
+		self.assertLess(abs((first_at - before).total_seconds()), 120)
+		self.assertLess(abs((second_at - first_at).total_seconds()), 120)
 
 	def test_replay_returns_same_invoice(self):
 		entry = self.make_entry(seq=1)

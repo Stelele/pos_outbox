@@ -695,6 +695,36 @@ describe("offline_responder", () => {
 			expect(await responder.respond(call("ITEM-1"))).toEqual([6, true, false]);
 		});
 
+		it("does not add pending or held returns back to available stock", async () => {
+			const entries = [
+				{
+					uuid: "pending-return",
+					status: "pending",
+					payload: { items: [{ item_code: "ITEM-1", qty: -3 }] },
+				},
+				{
+					uuid: "held-return",
+					status: "held",
+					payload: { items: [{ item_code: "ITEM-1", qty: -2 }] },
+				},
+			];
+			const { responder } = makeResponder({ entries });
+			expect(await responder.respond(call("ITEM-1"))).toEqual([10, true, false]);
+		});
+
+		it("adds an accepted return resolved after the snapshot", async () => {
+			const entries = [
+				{
+					uuid: "accepted-return",
+					status: "accepted",
+					resolved_at: "2026-12-26T10:05:00.000Z",
+					payload: { items: [{ item_code: "ITEM-1", qty: -4 }] },
+				},
+			];
+			const { responder } = makeResponder({ entries });
+			expect(await responder.respond(call("ITEM-1"))).toEqual([14, true, false]);
+		});
+
 		it("does not reserve rejected, voided, duplicate, void or pre-snapshot accepted entries", async () => {
 			const entries = [
 				{

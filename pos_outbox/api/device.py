@@ -18,6 +18,7 @@ from frappe.utils import (
 
 from pos_outbox import settings as outbox_settings
 from pos_outbox import warnings
+from pos_outbox.ingest.core import system_datetime_to_utc_iso
 
 SLOT_RECENT_SECONDS = 90
 
@@ -465,14 +466,18 @@ def heartbeat(
 		)
 
 	held_rows = _pending_held_outcomes(device)
-	held_outcomes = [
-		{
+	held_outcomes = []
+	for row in held_rows:
+		outcome = {
 			"uuid": row.name,
 			"status": row.status,
 			"invoice": row.pos_invoice or None,
 		}
-		for row in held_rows
-	]
+		if row.status == "accepted":
+			resolved_at = system_datetime_to_utc_iso(row.modified)
+			if resolved_at:
+				outcome["resolved_at"] = resolved_at
+		held_outcomes.append(outcome)
 	_mark_held_outcomes_delivered(held_rows)
 
 	return {
@@ -489,7 +494,7 @@ def heartbeat(
 
 def _pending_held_outcomes(device: str) -> list:
 	return frappe.db.sql(
-		"""select name, status, pos_invoice
+		"""select name, status, pos_invoice, modified
 		   from `tabPOS Outbox Entry`
 		   where device=%s and outcome_delivered=0
 		   order by seq asc, creation asc""",

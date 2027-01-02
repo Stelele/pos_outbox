@@ -515,7 +515,8 @@ Decisions taken for the open questions in §8:
   on the opening — shared openings end all synced online devices in one pass), then
   `check_closing`. No separate `before_submit` hook was added: the server cannot send a
   heartbeat to the till, so it uses the latest heartbeat and the outbox rows. `api.gate.can_close`
-  does the same for `pos_auto_close`.
+  does the same for `pos_auto_close`; if another till still blocks, `can_close` restores the
+  provisional session ends so the opening's sessions stay unchanged while blocked.
 - **Silent/dead tills:** still block. Manager `close_without_device` now also ends that device's
   session (`end_reason = "closed_without_device"`), so the existing UI path is the clean
   session-ending path. If an ended session heartbeats again with waiting or unaccepted sales,
@@ -523,12 +524,17 @@ Decisions taken for the open questions in §8:
 - **Heartbeat validation:** rejects an `opening_entry` whose POS Profile differs from the
   device's profile (missing opening still tolerated).
 - **Device identity:** the browser UUID is stored per profile
-  (`pos_outbox.device_uuid.<profile>`); `register_device` is unchanged.
+  (`pos_outbox.device_uuid.<profile>`); a legacy `pos_outbox.device_uuid` value is migrated to
+  the active profile on first lookup and removed, so upgraded tills keep their registered
+  device. `register_device` is unchanged.
 - **Offline reservation statuses:** `pending`, `held`, and `accepted` entries whose
   `resolved_at` is after the till copy's `captured_at` reserve stock. `void`, `rejected`,
-  `voided`, `duplicate_payload` and pre-snapshot `accepted` entries reserve nothing.
-  `markResult` records `resolved_at`; `Outbox.allEntries()` reads all entries (offline
-  responder and submit guard fall back to `pending(MAX)` when only `pending` exists).
+  `voided`, `duplicate_payload` and pre-snapshot `accepted` entries reserve nothing. A pending
+  or held return (negative quantity) adds nothing back to available stock. Accepted results
+  from ingest and heartbeat carry a server-issued UTC `resolved_at` (replays use the entry's
+  server `modified` time), so browser clock skew cannot affect the comparison. `markResult`
+  records `resolved_at`; `Outbox.allEntries()` reads all entries (offline responder and submit
+  guard fall back to `pending(MAX)` when only `pending` exists).
 - **Stock enforcement:** `get_items` and `get_stock_availability` subtract reservations;
   `get_stock_availability` returns `false` for `is_negative_stock_allowed` while offline;
   `submitOfflineViaOutbox` refuses a cart whose stock items exceed known stock left, using
@@ -553,6 +559,13 @@ browser (offline stock guard + closing ends session); `outbox_acceptance.mjs` 13
 browser after an isolated rerun of the known intermittent session-expiry scenario;
 `offline_acceptance.mjs` scenarios 1–5, 7, 8, 11 OK in both browsers, with scenario 6 constrained
 by local midnight, scenario 9 blocked by the removed export/import toolbar buttons, and scenario
-12 not accepted; details in `docs/netlab/FINDINGS.md`. Review findings (OCR) not yet run.
+12 not accepted; details in `docs/netlab/FINDINGS.md`.
 
-**Remaining / follow-up:** OCR review; PR to `version-16`.
+**PR #25 review fixes (2027-01-02):** legacy `pos_outbox.device_uuid` key migrated to the
+per-profile key; accepted stock reservations use server-issued UTC timestamps from ingest and
+heartbeat results (replays use the stored server `modified` time); `api.gate.can_close`
+restores provisional session ends when another till still blocks; pending/held return rows
+(negative quantity) no longer add local available stock. Added tests in `test_gate`,
+`test_ingest_core`, `test_actions`, `offline_responder.test.js` and `outbox_store.test.js`.
+
+**Remaining / follow-up:** PR #25 to `version-16`.

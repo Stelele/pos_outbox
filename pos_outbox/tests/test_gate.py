@@ -6,6 +6,7 @@ from frappe.utils import add_to_date, get_datetime, now_datetime
 
 from pos_outbox import gate, tasks
 from pos_outbox.api.device import heartbeat, register_device
+from pos_outbox.api.gate import can_close
 from pos_outbox.tests.ingest_bed import IngestFixtureBed
 
 
@@ -316,6 +317,25 @@ class TestGate(IngestFixtureBed):
 			gate.validate_closing(frappe._dict(pos_opening_entry=self.opening, docstatus=1))
 		self.assertIn("has not confirmed it stopped selling", str(raised.exception))
 		self.assertIsNone(self._session().ended_at)
+
+	def test_can_close_restores_sessions_when_another_till_blocks(self):
+		self._heartbeat(waiting_count=0, waiting_amount=0.0, highest_seq_created=0)
+		other = self._register_other_device()
+		self._heartbeat_device(other, waiting_count=1, waiting_amount=50.0, highest_seq_created=1)
+
+		self.assertFalse(can_close(self.opening))
+
+		self.assertIsNone(self._session().ended_at)
+		self.assertIsNone(self._session(other["device"]).ended_at)
+		self.assertFalse(gate.check_closing(self.opening)["clear"])
+
+	def test_can_close_ends_sessions_when_clear(self):
+		self._heartbeat(waiting_count=0, waiting_amount=0.0, highest_seq_created=0)
+
+		self.assertTrue(can_close(self.opening))
+
+		self.assertIsNotNone(self._session().ended_at)
+		self.assertEqual(gate.check_closing(self.opening), {"clear": True, "blocking": []})
 
 	def test_submit_ends_shared_opening_sessions_when_all_synced(self):
 		self._heartbeat(waiting_count=0, waiting_amount=0.0, highest_seq_created=0)

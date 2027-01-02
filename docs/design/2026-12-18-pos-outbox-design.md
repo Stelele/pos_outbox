@@ -299,8 +299,11 @@ outbox and prints "COPY n"; reprint count syncs (R3-M2).
   rounding → accepted and flagged; beyond → held.
 - **Stock offline** from the till copy, shown and enforced as the snapshot minus local outbox
   sales still consuming stock: `pending`, `held`, and `accepted` entries resolved after the copy's
-  `captured_at` (so a copy captured after acceptance does not double count). `void`,
-  `rejected`, `voided` and `duplicate_payload` entries reserve nothing. The item list and
+  `captured_at` (so a copy captured after acceptance does not double count). Accepted results
+  carry a server-issued UTC `resolved_at` (on replay, the entry's server `modified` time), so
+  browser clock skew cannot move an accepted sale across `captured_at`. `void`,
+  `rejected`, `voided` and `duplicate_payload` entries reserve nothing. A pending or held return
+  (negative quantity) adds nothing back to local available stock until it is accepted. The item list and
   `get_stock_availability` subtract these, `get_stock_availability` returns `false` for
   `is_negative_stock_allowed` while offline (known stock is enforced), and an offline submit
   refuses a cart whose stock items need more than the known stock left. Items without stock data
@@ -400,7 +403,10 @@ in one pass. Silent tills and tills still sending sales still block. `close_with
 ends that device's session (`end_reason = "closed_without_device"`). If an ended session
 heartbeats again with waiting or unaccepted sales, `heartbeat` reopens it so those sales block
 closing. `heartbeat` rejects an `opening_entry` whose POS Profile is not the device's profile.
-The browser device UUID is stored per POS Profile (`pos_outbox.device_uuid.<profile>`).
+The browser device UUID is stored per POS Profile (`pos_outbox.device_uuid.<profile>`); on first
+use, a legacy `pos_outbox.device_uuid` value is moved to the active profile and removed, so an
+upgraded till keeps its registered device. `can_close` restores any provisional session ends when
+another till still blocks, so a blocked check leaves the opening's sessions unchanged.
 
 **Enforcement**: `validate` on POS Closing Entry runs the gate (passes profiles with no devices,
 e.g. awesome_dashboard's own sessions, R2-m11); `pos_auto_close` gets a small edit to request
