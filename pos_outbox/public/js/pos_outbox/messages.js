@@ -16,6 +16,7 @@ export const MSG = Object.freeze({
 	OFFLINE_TIME_LEFT: "Offline — {0} min left. Keep selling.",
 	NEW_CUSTOMER_OFFLINE: "New customers need internet — use an existing customer or wait.",
 	SERIAL_BATCH_OFFLINE: "Serial and batch items need internet — take another item or wait.",
+	STOCK_OFFLINE: "Not enough stock offline — {0} has only {1} left.",
 	TILL_RECEIPT_BANNER: "Offline receipt — invoice number follows",
 	TILL_RECEIPT_COPY: "COPY {0}",
 	TILL_RECEIPT_FOOTER: "Returns need this sale to sync. Keep this receipt.",

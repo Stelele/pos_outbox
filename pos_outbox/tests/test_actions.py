@@ -458,10 +458,12 @@ class TestActions(IngestFixtureBed):
 		self.assertEqual(released["status"], "released")
 
 		first = self._heartbeat()
-		self.assertEqual(
-			first["held_outcomes"],
-			[{"uuid": entry["uuid"], "status": "accepted", "invoice": released["invoice"]}],
-		)
+		self.assertEqual(len(first["held_outcomes"]), 1)
+		outcome = first["held_outcomes"][0]
+		self.assertEqual(outcome["uuid"], entry["uuid"])
+		self.assertEqual(outcome["status"], "accepted")
+		self.assertEqual(outcome["invoice"], released["invoice"])
+		self.assertTrue(outcome.get("resolved_at"))
 		self.assertEqual(frappe.db.get_value("POS Outbox Entry", entry["uuid"], "outcome_delivered"), 1)
 
 		second = self._heartbeat()

@@ -1,10 +1,12 @@
 """Idempotent per-entry ingest into POS Invoice."""
 
 import json
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt, now_datetime
+from frappe.utils import cint, flt, get_datetime, get_system_timezone, now_datetime
 
 from pos_outbox import warnings
 from pos_outbox.ingest import build
@@ -27,14 +29,37 @@ _UPDATEABLE_FIELDS = (
 )
 
 
-def _result(uuid, status, invoice=None, doc=None, message=None):
-	return {
+def utc_now_iso() -> str:
+	"""UTC timestamp with millisecond precision, comparable with till-copy `captured_at`."""
+	return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def system_datetime_to_utc_iso(value) -> str | None:
+	"""Convert a stored site-timezone datetime to the same UTC format as `captured_at`."""
+	if not value:
+		return None
+	try:
+		parsed = get_datetime(value)
+	except Exception:
+		return None
+	if parsed is None:
+		return None
+	if parsed.tzinfo is None:
+		parsed = parsed.replace(tzinfo=ZoneInfo(get_system_timezone()))
+	return parsed.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _result(uuid, status, invoice=None, doc=None, message=None, resolved_at=None):
+	result = {
 		"uuid": uuid,
 		"status": status,
 		"invoice": invoice,
 		"doc": doc,
 		"message": message,
 	}
+	if resolved_at:
+		result["resolved_at"] = resolved_at
+	return result
 
 
 def _db_errno(exc):
@@ -134,12 +159,17 @@ def _stored_outcome(row):
 			doc = frappe.get_doc("POS Invoice", invoice).as_dict()
 		except frappe.DoesNotExistError:
 			doc = None
+	resolved_at = None
+	if status == "accepted":
+		# The row's modified time is when it was accepted; a replay keeps that instant.
+		resolved_at = system_datetime_to_utc_iso(row.get("modified")) or utc_now_iso()
 	return _result(
 		row.get("name"),
 		status,
 		invoice=invoice if status == "accepted" else None,
 		doc=doc,
 		message=row.get("message"),
+		resolved_at=resolved_at,
 	)
 
 
@@ -712,7 +742,7 @@ def ingest_one(
 			if not caller_transaction:
 				frappe.db.commit()
 			frappe.clear_messages()
-			return _result(uuid, "accepted")
+			return _result(uuid, "accepted", resolved_at=utc_now_iso())
 
 		_validate_entry(entry, device, row)
 		if entry.get("mode") == "offline":
@@ -727,7 +757,7 @@ def ingest_one(
 		if not caller_transaction:
 			frappe.db.commit()
 		frappe.clear_messages()
-		return _result(uuid, "accepted", invoice=invoice_name, doc=doc)
+		return _result(uuid, "accepted", invoice=invoice_name, doc=doc, resolved_at=utc_now_iso())
 	except Exception as exc:
 		if caller_transaction:
 			frappe.db.rollback(save_point=save_point)

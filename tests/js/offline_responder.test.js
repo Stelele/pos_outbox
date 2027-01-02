@@ -130,12 +130,22 @@ function makeCopy(overrides = {}) {
 	};
 }
 
-function makePending(entries = []) {
+function makeEntries(entries = []) {
 	return vi.fn(async () => entries);
 }
 
-function makeResponder({ copy = makeCopy(), pending = [], getProfile = () => "Main POS" } = {}) {
-	const outbox = { pending: makePending(pending) };
+function makeResponder({
+	copy = makeCopy(),
+	entries = [],
+	pending = [],
+	getProfile = () => "Main POS",
+} = {}) {
+	// `pending` is kept as an alias for older tests that only pass pending sales.
+	const rows = entries.length ? entries : pending;
+	const outbox = {
+		allEntries: makeEntries(rows),
+		pending: makeEntries(rows.filter((entry) => entry?.status === "pending")),
+	};
 	const responder = createOfflineResponder({
 		tillCopy: () => copy,
 		outbox,
@@ -623,10 +633,10 @@ describe("offline_responder", () => {
 		it("equals the snapshot when there are no pending sales", async () => {
 			const { responder } = makeResponder();
 			const result = await responder.respond(call("ITEM-1"));
-			expect(result).toEqual([10, true, true]);
+			expect(result).toEqual([10, true, false]);
 		});
 
-		it("subtracts pending outbox sale quantities and asks for all pending entries", async () => {
+		it("subtracts pending outbox sale quantities and reads all outbox entries", async () => {
 			const pending = [
 				{
 					uuid: "entry-1",
@@ -642,17 +652,136 @@ describe("offline_responder", () => {
 			];
 			const { responder, outbox } = makeResponder({ pending });
 
-			expect(await responder.respond(call("ITEM-1"))).toEqual([7, true, true]);
-			expect(await responder.respond(call("ITEM-2"))).toEqual([0, true, true]);
+			expect(await responder.respond(call("ITEM-1"))).toEqual([7, true, false]);
+			expect(await responder.respond(call("ITEM-2"))).toEqual([0, true, false]);
+			expect(outbox.allEntries).toHaveBeenCalled();
+		});
+
+		it("falls back to pending entries when the store has no allEntries reader", async () => {
+			const pending = [
+				{
+					uuid: "entry-1",
+					status: "pending",
+					payload: { items: [{ item_code: "ITEM-1", qty: 2 }] },
+				},
+			];
+			const outbox = { pending: vi.fn(async () => pending) };
+			const responder = createOfflineResponder({ tillCopy: () => makeCopy(), outbox });
+
+			expect(await responder.respond(call("ITEM-1"))).toEqual([8, true, false]);
 			expect(outbox.pending).toHaveBeenCalledWith(Number.MAX_SAFE_INTEGER);
+		});
+
+		it("reserves pending, held and accepted sales not yet in the snapshot", async () => {
+			const entries = [
+				{
+					uuid: "pending-1",
+					status: "pending",
+					payload: { items: [{ item_code: "ITEM-1", qty: 1 }] },
+				},
+				{
+					uuid: "held-1",
+					status: "held",
+					payload: { items: [{ item_code: "ITEM-1", qty: 2 }] },
+				},
+				{
+					uuid: "accepted-new",
+					status: "accepted",
+					resolved_at: "2026-12-26T10:05:00.000Z",
+					payload: { items: [{ item_code: "ITEM-1", qty: 1 }] },
+				},
+			];
+			const { responder } = makeResponder({ entries });
+			expect(await responder.respond(call("ITEM-1"))).toEqual([6, true, false]);
+		});
+
+		it("does not add pending or held returns back to available stock", async () => {
+			const entries = [
+				{
+					uuid: "pending-return",
+					status: "pending",
+					payload: { items: [{ item_code: "ITEM-1", qty: -3 }] },
+				},
+				{
+					uuid: "held-return",
+					status: "held",
+					payload: { items: [{ item_code: "ITEM-1", qty: -2 }] },
+				},
+			];
+			const { responder } = makeResponder({ entries });
+			expect(await responder.respond(call("ITEM-1"))).toEqual([10, true, false]);
+		});
+
+		it("adds an accepted return resolved after the snapshot", async () => {
+			const entries = [
+				{
+					uuid: "accepted-return",
+					status: "accepted",
+					resolved_at: "2026-12-26T10:05:00.000Z",
+					payload: { items: [{ item_code: "ITEM-1", qty: -4 }] },
+				},
+			];
+			const { responder } = makeResponder({ entries });
+			expect(await responder.respond(call("ITEM-1"))).toEqual([14, true, false]);
+		});
+
+		it("does not reserve rejected, voided, duplicate, void or pre-snapshot accepted entries", async () => {
+			const entries = [
+				{
+					uuid: "rejected-1",
+					status: "rejected",
+					payload: { items: [{ item_code: "ITEM-1", qty: 5 }] },
+				},
+				{
+					uuid: "voided-1",
+					status: "voided",
+					payload: { items: [{ item_code: "ITEM-1", qty: 5 }] },
+				},
+				{
+					uuid: "duplicate-1",
+					status: "duplicate_payload",
+					payload: { items: [{ item_code: "ITEM-1", qty: 5 }] },
+				},
+				{
+					uuid: "void-1",
+					kind: "void",
+					status: "pending",
+					payload: { voids: "accepted-old" },
+				},
+				{
+					uuid: "accepted-old",
+					status: "accepted",
+					resolved_at: "2026-12-26T09:59:00.000Z",
+					payload: { items: [{ item_code: "ITEM-1", qty: 5 }] },
+				},
+			];
+			const { responder } = makeResponder({ entries });
+			expect(await responder.respond(call("ITEM-1"))).toEqual([10, true, false]);
 		});
 
 		it("never rejects negative stock", async () => {
 			const pending = [
-				{ uuid: "entry-1", payload: { items: [{ item_code: "ITEM-1", qty: 25 }] } },
+				{
+					uuid: "entry-1",
+					status: "pending",
+					payload: { items: [{ item_code: "ITEM-1", qty: 25 }] },
+				},
 			];
 			const { responder } = makeResponder({ pending });
-			expect(await responder.respond(call("ITEM-1"))).toEqual([-15, true, true]);
+			expect(await responder.respond(call("ITEM-1"))).toEqual([-15, true, false]);
+		});
+
+		it("shows reserved stock in the item list used by get_items", async () => {
+			const entries = [
+				{
+					uuid: "pending-1",
+					status: "pending",
+					payload: { items: [{ item_code: "ITEM-1", qty: 4 }] },
+				},
+			];
+			const { responder } = makeResponder({ entries });
+			const result = await responder.respond(getItemsCall());
+			expect(result.items[0].actual_qty).toBe(6);
 		});
 	});
 });

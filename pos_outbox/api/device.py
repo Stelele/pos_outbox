@@ -18,6 +18,7 @@ from frappe.utils import (
 
 from pos_outbox import settings as outbox_settings
 from pos_outbox import warnings
+from pos_outbox.ingest.core import system_datetime_to_utc_iso
 
 SLOT_RECENT_SECONDS = 90
 
@@ -290,6 +291,14 @@ def heartbeat(
 ) -> dict:
 	"""Record device state for an opening and rotate the device secret."""
 	device_doc = verify_device(device, secret)
+	opening_profile = (
+		frappe.db.get_value("POS Opening Entry", opening_entry, "pos_profile") if opening_entry else None
+	)
+	if opening_profile and opening_profile != device_doc.pos_profile:
+		frappe.throw(
+			_("Opening Entry {0} does not belong to this till's POS Profile.").format(opening_entry),
+			frappe.ValidationError,
+		)
 	# Serialize with other slot assignments for this profile; lock the profile
 	# before writing the device row (consistent lock order: profile -> device).
 	_lock_profile(device_doc.pos_profile)
@@ -388,14 +397,19 @@ def heartbeat(
 
 	session_name = frappe.db.exists("POS Device Session", {"device": device, "opening_entry": opening_entry})
 	if session_name:
-		existing_created = cint(
-			frappe.db.get_value("POS Device Session", session_name, "highest_seq_created")
+		existing_session = frappe.db.get_value(
+			"POS Device Session",
+			session_name,
+			["highest_seq_created", "ended_at"],
+			as_dict=True,
 		)
+		existing_created = cint(existing_session.highest_seq_created)
+		new_created = max(existing_created, highest_seq_created)
 		session_values = {
 			"last_seen": server_time,
 			"waiting_count": waiting_count,
 			"waiting_amount": waiting_amount,
-			"highest_seq_created": max(existing_created, highest_seq_created),
+			"highest_seq_created": new_created,
 			"highest_seq_accepted": highest_seq_accepted,
 			"oldest_waiting": oldest_waiting,
 			"time_limit_anchor": server_time,
@@ -404,6 +418,10 @@ def heartbeat(
 		}
 		if acked_stop_at:
 			session_values["acked_stop_at"] = acked_stop_at
+		# An ended till that is still selling must block the gate again.
+		if existing_session.ended_at and (waiting_count > 0 or new_created != highest_seq_accepted):
+			session_values["ended_at"] = None
+			session_values["end_reason"] = None
 		frappe.db.set_value(
 			"POS Device Session",
 			session_name,
@@ -448,14 +466,18 @@ def heartbeat(
 		)
 
 	held_rows = _pending_held_outcomes(device)
-	held_outcomes = [
-		{
+	held_outcomes = []
+	for row in held_rows:
+		outcome = {
 			"uuid": row.name,
 			"status": row.status,
 			"invoice": row.pos_invoice or None,
 		}
-		for row in held_rows
-	]
+		if row.status == "accepted":
+			resolved_at = system_datetime_to_utc_iso(row.modified)
+			if resolved_at:
+				outcome["resolved_at"] = resolved_at
+		held_outcomes.append(outcome)
 	_mark_held_outcomes_delivered(held_rows)
 
 	return {
@@ -472,7 +494,7 @@ def heartbeat(
 
 def _pending_held_outcomes(device: str) -> list:
 	return frappe.db.sql(
-		"""select name, status, pos_invoice
+		"""select name, status, pos_invoice, modified
 		   from `tabPOS Outbox Entry`
 		   where device=%s and outcome_delivered=0
 		   order by seq asc, creation asc""",

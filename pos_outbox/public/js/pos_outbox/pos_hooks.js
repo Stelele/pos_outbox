@@ -6,6 +6,7 @@
  */
 
 import { MSG } from "./messages.js";
+import { reserveStockEntries, reservedStockQty } from "./offline_responder.js";
 
 const REQUIRED_METHODS = [
 	"init_payments",
@@ -328,6 +329,74 @@ function makeTranslator(getFrappe) {
 		}
 	};
 	return { showAlert, msgprint, hideModal };
+}
+
+async function readOutboxEntriesForStock(outbox) {
+	if (!outbox) return [];
+	try {
+		if (typeof outbox.allEntries === "function") return (await outbox.allEntries()) || [];
+		if (typeof outbox.pending === "function") {
+			return (await outbox.pending(Number.MAX_SAFE_INTEGER)) || [];
+		}
+	} catch {
+		// If the store cannot be read, do not invent stock limits.
+	}
+	return [];
+}
+
+function cartStockQty(row, item) {
+	if (row.stock_qty !== undefined && row.stock_qty !== null && row.stock_qty !== "") {
+		return Number(row.stock_qty) || 0;
+	}
+	const qty = Number(row.qty) || 0;
+	let factor = Number(row.conversion_factor);
+	if (!Number.isFinite(factor) || factor <= 0) {
+		const uom = row.uom || item?.stock_uom;
+		if (!uom || uom === item?.stock_uom) {
+			factor = 1;
+		} else {
+			const found = (item?.uoms || []).find((entry) => entry.uom === uom);
+			const parsed = Number(found?.conversion_factor);
+			factor = Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+		}
+	}
+	return qty * factor;
+}
+
+/**
+ * Return a user-facing refusal when the cart needs more of a stock item than the till copy
+ * knows is left after local outbox sales. Returns null when the copy has no stock data for the
+ * item, so stock the till cannot know about never blocks a sale.
+ */
+export function offlineStockBlock(doc, copy, entries) {
+	const stock = copy?.stock;
+	if (!stock || typeof stock !== "object") return null;
+	const items = Array.isArray(copy.items) ? copy.items : [];
+	if (!items.length) return null;
+	const itemByCode = new Map(items.map((item) => [item.item_code, item]));
+	const reserved = reserveStockEntries(entries, copy);
+	const needed = new Map();
+	for (const row of doc?.items || []) {
+		if (!row?.item_code) continue;
+		const item = itemByCode.get(row.item_code);
+		if (!item?.is_stock_item) continue;
+		const warehouse = row.warehouse || doc.set_warehouse || copy.profile?.warehouse;
+		if (!warehouse) continue;
+		const snapshot = stock[warehouse]?.[row.item_code];
+		if (snapshot === undefined || snapshot === null) continue;
+		const key = `${warehouse}\u0000${row.item_code}`;
+		needed.set(key, (needed.get(key) || 0) + cartStockQty(row, item));
+	}
+	for (const [key, qty] of needed) {
+		const [warehouse, itemCode] = key.split("\u0000");
+		const snapshot = Number(stock[warehouse]?.[itemCode]) || 0;
+		const available = snapshot - reservedStockQty(reserved, itemCode, warehouse);
+		if (qty > available + 1e-9) {
+			const label = itemByCode.get(itemCode)?.item_name || itemCode;
+			return translate(MSG.STOCK_OFFLINE, [label, Math.max(available, 0)]);
+		}
+	}
+	return null;
 }
 
 export function installPosHooks(proto, deps = {}) {
@@ -714,6 +783,12 @@ export function installPosHooks(proto, deps = {}) {
 		const disabled = offlineDisabledReason(doc, copy);
 		if (disabled) {
 			block(disabled);
+			return;
+		}
+		const stockEntries = await readOutboxEntriesForStock(outbox);
+		const stockBlocked = offlineStockBlock(doc, copy, stockEntries);
+		if (stockBlocked) {
+			block(stockBlocked);
 			return;
 		}
 

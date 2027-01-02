@@ -1,12 +1,29 @@
-"""Two-phase closing gate: request a close, wait for tills to confirm, then allow it."""
+"""Two-phase closing gate: request a close, wait for tills to confirm, then allow it.
+
+A device session is the till's claim on an opening. A session blocks closing until the till has
+no unsynced sales and has confirmed it stopped selling. A session can end:
+
+- when the opening is submitted for closing and the till is online and fully synced
+  (`end_reason = "closed"`), so a live till does not block its own closing;
+- when a manager releases a dead till (`close_without_device`, `end_reason =
+  "closed_without_device"`).
+
+Ended sessions stay for audit but no longer block the gate. If an ended till heartbeats again
+with unsynced sales, `heartbeat` reopens its session so the gate protects those sales.
+"""
 
 import json
 
 import frappe
 from frappe import _
-from frappe.utils import cint, get_datetime, now
+from frappe.utils import add_to_date, cint, get_datetime, now, now_datetime
 
 from pos_outbox.settings import outbox_mode
+
+# A till counts as online when its last heartbeat is this recent.
+RECENT_ONLINE_SECONDS = 90
+# Outbox statuses that mean a sale is not yet recorded on the server.
+UNSYNCED_ENTRY_STATUSES = ("pending", "processing")
 
 
 def _closed_without(opening_entry: str) -> list[dict]:
@@ -40,6 +57,101 @@ def request_close(opening_entry: str) -> None:
 	frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
 
 
+def _latest_sessions(opening_entry: str, *, include_ended: bool = False) -> dict[str, dict]:
+	"""Latest session per device for the opening; ended sessions are skipped by default."""
+	filters = {"opening_entry": opening_entry}
+	if not include_ended:
+		filters["ended_at"] = ["is", "not set"]
+	sessions = frappe.get_all(
+		"POS Device Session",
+		filters=filters,
+		fields=[
+			"name",
+			"device",
+			"last_seen",
+			"waiting_count",
+			"highest_seq_created",
+			"highest_seq_accepted",
+			"acked_stop_at",
+			"ended_at",
+			"end_reason",
+		],
+		order_by="last_seen desc, name desc",
+	)
+	latest: dict[str, dict] = {}
+	for session in sessions:
+		latest.setdefault(session.device, session)
+	return latest
+
+
+def _has_unsynced_outbox(opening_entry: str, device: str) -> bool:
+	"""True when the server still holds a pending or processing sale for this device."""
+	return bool(
+		frappe.db.count(
+			"POS Outbox Entry",
+			{
+				"opening_entry": opening_entry,
+				"device": device,
+				"status": ["in", UNSYNCED_ENTRY_STATUSES],
+			},
+		)
+	)
+
+
+def _is_synced(session: dict, opening_entry: str) -> bool:
+	waiting_count = cint(session.waiting_count)
+	created = cint(session.highest_seq_created)
+	accepted = cint(session.highest_seq_accepted)
+	if waiting_count != 0 or created != accepted:
+		return False
+	return not _has_unsynced_outbox(opening_entry, session.device)
+
+
+def _is_recently_online(session: dict, now_dt) -> bool:
+	if not session.last_seen:
+		return False
+	return get_datetime(session.last_seen) >= add_to_date(now_dt, seconds=-RECENT_ONLINE_SECONDS)
+
+
+def _end_session(session_name: str, reason: str) -> None:
+	frappe.db.set_value(
+		"POS Device Session",
+		session_name,
+		{"ended_at": now(), "end_reason": reason},
+		update_modified=False,
+	)
+
+
+def end_synced_sessions(opening_entry: str, reason: str = "closed") -> list[str]:
+	"""End every online till session on this opening that has no unsynced sales.
+
+	Returns the POS Device Session names whose sessions were ended. A shared opening ends
+	every device that is online and synced; any till still sending sales is left to block the
+	gate.
+	"""
+	ended = []
+	now_dt = now_datetime()
+	for _device_name, session in _latest_sessions(opening_entry).items():
+		if not _is_recently_online(session, now_dt):
+			continue
+		if not _is_synced(session, opening_entry):
+			continue
+		_end_session(session.name, reason)
+		ended.append(session.name)
+	return ended
+
+
+def restore_sessions(session_names: list[str]) -> None:
+	"""Undo provisional session ends when a closing check still has blockers."""
+	for name in session_names or []:
+		frappe.db.set_value(
+			"POS Device Session",
+			name,
+			{"ended_at": None, "end_reason": None},
+			update_modified=False,
+		)
+
+
 def check_closing(opening_entry: str) -> dict:
 	"""Return `{"clear": bool, "blocking": [...]}` for this opening."""
 	opening = frappe.db.get_value(
@@ -62,22 +174,7 @@ def check_closing(opening_entry: str) -> dict:
 		if isinstance(entry, dict) and entry.get("device")
 	}
 
-	sessions = frappe.get_all(
-		"POS Device Session",
-		filters={"opening_entry": opening_entry},
-		fields=[
-			"device",
-			"last_seen",
-			"waiting_count",
-			"highest_seq_created",
-			"highest_seq_accepted",
-			"acked_stop_at",
-		],
-		order_by="last_seen desc, name desc",
-	)
-	latest: dict[str, dict] = {}
-	for session in sessions:
-		latest.setdefault(session.device, session)
+	latest = _latest_sessions(opening_entry)
 
 	codes = {}
 	if latest:
@@ -105,6 +202,8 @@ def check_closing(opening_entry: str) -> dict:
 
 		if waiting_count > 0:
 			reason = _("Till {0} has {1} sales waiting to sync").format(code, waiting_count)
+		elif _has_unsynced_outbox(opening_entry, device_name):
+			reason = _("Till {0} has sales waiting to sync").format(code)
 		else:
 			last_seen = session.last_seen or _("never")
 			reason = _("Till {0} last seen {1} — has not confirmed it stopped selling").format(
@@ -116,7 +215,12 @@ def check_closing(opening_entry: str) -> dict:
 
 
 def validate_closing(doc, method=None) -> None:
-	"""POS Closing Entry.validate hook: refuse while any till is still sending sales."""
+	"""POS Closing Entry.validate hook: refuse while any till is still sending sales.
+
+	On submit (never on a draft save), tills that are online and fully synced have their
+	sessions ended, because every sale they made on this opening is recorded on the server.
+	Tills that are still sending sales, or silent tills that cannot be verified, still block.
+	"""
 	if outbox_mode() == "Off":
 		return
 	# Draft saves must stay side-effect free: do not request the close or
@@ -128,6 +232,7 @@ def validate_closing(doc, method=None) -> None:
 	if not opening_entry:
 		return
 	request_close(opening_entry)
+	end_synced_sessions(opening_entry)
 	result = check_closing(opening_entry)
 	if result["clear"]:
 		return
@@ -155,26 +260,37 @@ def prevent_cancel_while_blocked(doc, method=None) -> None:
 
 
 def close_without_device(opening_entry: str, device: str, note: str) -> None:
-	"""Explicitly release the closing gate for one device with a mandatory note."""
+	"""Explicitly release the closing gate for one device with a mandatory note.
+
+	Also ends that device's session for the opening, so a stale or dead till stops blocking
+	future closing attempts and shows as ended for audit.
+	"""
 	note = (note or "").strip()
 	if not note:
 		frappe.throw(_("A note is required to close without a till."))
 
 	entries = _closed_without(opening_entry)
-	if any(isinstance(entry, dict) and entry.get("device") == device for entry in entries):
-		return
-	entries.append(
-		{
-			"device": device,
-			"user": frappe.session.user,
-			"note": note,
-			"at": now(),
-		}
-	)
-	frappe.db.set_value(
-		"POS Opening Entry",
-		opening_entry,
-		"outbox_closed_without",
-		json.dumps(entries),
-		update_modified=False,
-	)
+	already_released = any(isinstance(entry, dict) and entry.get("device") == device for entry in entries)
+	if not already_released:
+		entries.append(
+			{
+				"device": device,
+				"user": frappe.session.user,
+				"note": note,
+				"at": now(),
+			}
+		)
+		frappe.db.set_value(
+			"POS Opening Entry",
+			opening_entry,
+			"outbox_closed_without",
+			json.dumps(entries),
+			update_modified=False,
+		)
+
+	for session in frappe.get_all(
+		"POS Device Session",
+		filters={"opening_entry": opening_entry, "device": device, "ended_at": ["is", "not set"]},
+		pluck="name",
+	):
+		_end_session(session, "closed_without_device")

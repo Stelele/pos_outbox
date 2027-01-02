@@ -61,6 +61,10 @@ in v13 (L2) and its history (L1–L22) shows how naive offline queues fail.
 14. The server senses tills that may still hold sales (heartbeat) and doesn't close their
     session; `pos_auto_close` waits.
 15. **Negative stock allowed globally** (Stock Settings), warning per oversold outbox sale.
+    (Updated 2027-01-01: the offline till must not knowingly oversell. Offline availability is
+    the till-copy snapshot minus local outbox sales not yet in that snapshot, and an offline cart
+    that exceeds known stock is refused. Stock the till cannot know about — other tills, a
+    delivery — is still accepted and flagged by server ingest with `negative_stock`.)
 16. **Pesepay never offline.**
 17. `awesome_restaurant3` deprecated: ignored.
 18. (my call, accepted) **POS Invoice only** in every mode.
@@ -293,7 +297,18 @@ outbox and prints "COPY n"; reprint count syncs (R3-M2).
   server does not re-price on insert (R2-B3, `accounts_controller.py:1416-1418`); the would-be
   server price is computed separately for `price_mismatch`. Server total ≠ paid within cash
   rounding → accepted and flagged; beyond → held.
-- **Stock offline** from the till copy, never blocks (L14, L19); shown as snapshot minus pending.
+- **Stock offline** from the till copy, shown and enforced as the snapshot minus local outbox
+  sales still consuming stock: `pending`, `held`, and `accepted` entries resolved after the copy's
+  `captured_at` (so a copy captured after acceptance does not double count). Accepted results
+  carry a server-issued UTC `resolved_at` (on replay, the entry's server `modified` time), so
+  browser clock skew cannot move an accepted sale across `captured_at`. `void`,
+  `rejected`, `voided` and `duplicate_payload` entries reserve nothing. A pending or held return
+  (negative quantity) adds nothing back to local available stock until it is accepted. The item list and
+  `get_stock_availability` subtract these, `get_stock_availability` returns `false` for
+  `is_negative_stock_allowed` while offline (known stock is enforced), and an offline submit
+  refuses a cart whose stock items need more than the known stock left. Items without stock data
+  in the copy are never blocked; server ingest keeps the `negative_stock` warning (decision 15).
+  (Updated 2027-01-01 from the earlier "never blocks on stock".)
 - **Time limit** counts from the last **heartbeat ack** (the only "contact", same definition on
   both ends; server timestamp in the ack; R1-M1c, R2-B2). Elapsed = max(monotonic elapsed,
   forward wall-clock elapsed) so laptop sleep can't stretch it (R1-M1a); persisted as wall-clock
@@ -378,6 +393,20 @@ accepted. Written cheaply (cache or `db.set_value(update_modified=False)`, R2-m8
    After a threshold (e.g. 2 h past cut-off) `closing_blocked` / `till_silent_with_waiting` is emailed
    with the device's last known waiting count and amount.
 4. When all devices are clear (or the owner used "Close without till T2"), close.
+
+**Session ending** (added 2027-01-01): `POS Device Session` has `ended_at` and `end_reason`.
+`check_closing` ignores ended sessions. On submit, `end_synced_sessions` ends every session on
+that opening whose latest heartbeat is recent (≤ 90 s), whose waiting = 0 and
+created = accepted, and that has no `processing`/`pending` `POS Outbox Entry` rows — so a live,
+synced till does not block its own closing, and a shared opening ends every synced online device
+in one pass. Silent tills and tills still sending sales still block. `close_without_device`
+ends that device's session (`end_reason = "closed_without_device"`). If an ended session
+heartbeats again with waiting or unaccepted sales, `heartbeat` reopens it so those sales block
+closing. `heartbeat` rejects an `opening_entry` whose POS Profile is not the device's profile.
+The browser device UUID is stored per POS Profile (`pos_outbox.device_uuid.<profile>`); on first
+use, a legacy `pos_outbox.device_uuid` value is moved to the active profile and removed, so an
+upgraded till keeps its registered device. `can_close` restores any provisional session ends when
+another till still blocks, so a blocked check leaves the opening's sessions unchanged.
 
 **Enforcement**: `validate` on POS Closing Entry runs the gate (passes profiles with no devices,
 e.g. awesome_dashboard's own sessions, R2-m11); `pos_auto_close` gets a small edit to request

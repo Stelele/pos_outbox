@@ -174,7 +174,7 @@ function detailFor(copy, item, options = {}) {
 	};
 }
 
-function itemListRow(copy, item) {
+function itemListRow(copy, item, reservedQty = 0) {
 	const warehouse = copy.profile?.warehouse;
 	const stock = copy.stock?.[warehouse]?.[item.item_code];
 	return {
@@ -185,7 +185,7 @@ function itemListRow(copy, item) {
 		stock_uom: item.stock_uom,
 		item_image: item.image ?? null,
 		is_stock_item: item.is_stock_item,
-		actual_qty: stock ?? 0,
+		actual_qty: (Number(stock) || 0) - (Number(reservedQty) || 0),
 		price_list_rate: rateForUom(item, item.stock_uom),
 		currency: item.currency || copy.profile?.currency || null,
 		uom: item.stock_uom,
@@ -214,22 +214,66 @@ function findRow(doc, args) {
 	return items[items.length - 1];
 }
 
-function pendingStockQty(entries, itemCode, warehouse) {
+// Statuses whose sale still consumes local stock on top of the till-copy snapshot.
+const RESERVED_STATUSES = new Set(["pending", "held", "accepted"]);
+
+/**
+ * Return the outbox entries that still reserve local stock.
+ *
+ * `pending` and `held` sales are not in the server stock snapshot yet. An `accepted` sale is
+ * only reserved while the till-copy snapshot predates its resolution (the snapshot was
+ * captured before the invoice decremented stock); an older snapshot would otherwise double
+ * count. Void, rejected, voided and duplicate entries never reserve stock.
+ */
+export function reserveStockEntries(entries, copy) {
+	const capturedMs = Date.parse(copy?.captured_at || "");
+	return (entries || []).filter((entry) => {
+		if (!entry || entry.kind === "void") return false;
+		if (!RESERVED_STATUSES.has(entry.status)) return false;
+		if (entry.status !== "accepted") return true;
+		const resolvedMs = Date.parse(entry.resolved_at || "");
+		if (!Number.isFinite(capturedMs) || !Number.isFinite(resolvedMs)) return true;
+		return resolvedMs > capturedMs;
+	});
+}
+
+export function reservedStockQty(entries, itemCode, warehouse) {
 	let total = 0;
 	for (const entry of entries || []) {
+		if (!entry || entry.kind === "void") continue;
+		// A pending or held return has not restocked anything on the server yet, so its
+		// negative quantity must not add local stock that can be sold.
+		const unconfirmed = entry.status === "pending" || entry.status === "held";
 		for (const row of entry?.payload?.items || []) {
 			if (row.item_code !== itemCode) continue;
 			if (row.warehouse && warehouse && row.warehouse !== warehouse) continue;
+			let qty;
 			if (row.stock_qty !== undefined && row.stock_qty !== null && row.stock_qty !== "") {
-				total += Number(row.stock_qty) || 0;
+				qty = Number(row.stock_qty) || 0;
 			} else {
-				const qty = Number(row.qty) || 0;
 				const factor = Number(row.conversion_factor) || 1;
-				total += qty * factor;
+				qty = (Number(row.qty) || 0) * factor;
 			}
+			if (unconfirmed && qty < 0) continue;
+			total += qty;
 		}
 	}
 	return total;
+}
+
+async function readOutboxEntries(outbox) {
+	if (!outbox) return [];
+	try {
+		if (typeof outbox.allEntries === "function") {
+			return (await outbox.allEntries()) || [];
+		}
+		if (typeof outbox.pending === "function") {
+			return (await outbox.pending(Number.MAX_SAFE_INTEGER)) || [];
+		}
+	} catch {
+		// A store read failure must not break the offline catalogue.
+	}
+	return [];
 }
 
 export function createOfflineResponder({ tillCopy, outbox, getProfile } = {}) {
@@ -277,7 +321,7 @@ export function createOfflineResponder({ tillCopy, outbox, getProfile } = {}) {
 		return ALLOWED_METHODS.has(method);
 	}
 
-	function getItems(call) {
+	async function getItems(call) {
 		const copy = copyOrThrow();
 		const args = call?.args || {};
 		const allowedGroups = new Set(copy.profile?.item_groups || []);
@@ -319,8 +363,12 @@ export function createOfflineResponder({ tillCopy, outbox, getProfile } = {}) {
 		const pageLengthRaw = Math.trunc(Number(args.page_length) || 0);
 		const pageLength = pageLengthRaw > 0 ? pageLengthRaw : 40;
 		items = items.slice(start, start + pageLength);
+		const warehouse = copy.profile?.warehouse;
+		const reserved = reserveStockEntries(await readOutboxEntries(outbox), copy);
 		return {
-			items: items.map((item) => itemListRow(copy, item)),
+			items: items.map((item) =>
+				itemListRow(copy, item, reservedStockQty(reserved, item.item_code, warehouse))
+			),
 			price_list: args.price_list || copy.profile?.selling_price_list || null,
 		};
 	}
@@ -535,19 +583,14 @@ export function createOfflineResponder({ tillCopy, outbox, getProfile } = {}) {
 		const itemCode = args.item_code;
 		const warehouse = args.warehouse || copy.profile?.warehouse;
 		const item = findItem(copy, itemCode);
-		let entries = [];
-		if (outbox && typeof outbox.pending === "function") {
-			try {
-				entries = (await outbox.pending(Number.MAX_SAFE_INTEGER)) || [];
-			} catch {
-				entries = [];
-			}
-		}
+		const reserved = reserveStockEntries(await readOutboxEntries(outbox), copy);
 		const snapshot = Number(copy.stock?.[warehouse]?.[itemCode]) || 0;
-		const available = snapshot - pendingStockQty(entries, itemCode, warehouse);
+		const available = snapshot - reservedStockQty(reserved, itemCode, warehouse);
 		const isStockItem = Boolean(item?.is_stock_item);
-		// Offline never blocks on stock: negative quantities are allowed.
-		return [available, isStockItem, true];
+		// Known local stock is enforced offline: sales already made on this till are subtracted
+		// from the snapshot, and negative stock is not allowed for that known quantity. Stock
+		// changes the till cannot know about (another till, a delivery) still update on sync.
+		return [available, isStockItem, false];
 	}
 
 	async function respond(call) {
@@ -561,7 +604,7 @@ export function createOfflineResponder({ tillCopy, outbox, getProfile } = {}) {
 			}
 		}
 		if (method === "erpnext.selling.page.point_of_sale.point_of_sale.get_items") {
-			return getItems(call);
+			return await getItems(call);
 		}
 		if (method === "frappe.client.validate_link_and_fetch") {
 			return validateLinkAndFetch(call);

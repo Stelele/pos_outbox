@@ -320,3 +320,57 @@ after the trial. Evidence: `pos-netlab/runs/lockdown-trial-full.json` and the sc
   it), then re-check `await navigator.storage.persisted()` is `true` before expecting an offline
   slot; never weaken the `persisted = 1` requirement. `navigator.storage.estimate()` reported
   ~825 MB quota / 122 KB usage in the fresh profile.
+
+## With closing gate + offline stock fixes (2027-01-02)
+
+Browser acceptance on `posnet.localhost` on branch `fix/closing-gate-offline-stock` (uncommitted
+working tree), bundle built with `bench build --app pos_outbox`. POS Settings
+`outbox_mode = Safe + offline selling`, `offline_time_limit_hours = 4.0`, Till 1 POS Profile
+`auto_add_item_to_cart = 0`, one offline slot. Site setup for the run: `bench enable-scheduler`,
+stock topped up for `Bread Loaf`, `Coke 2L`, `Sugar 2kg` (+500 each, `MAT-STE-2027-00001`) because
+earlier runs had left `Bread Loaf` at -57 and the new offline stock guard correctly refused it;
+day openings closed and reopened for the new local day (`POS-OPE-2027-00002` … `00004`).
+
+### Fix acceptance — `pos-netlab/fixes_acceptance.mjs` (new harness script)
+
+| Scenario | Chrome | Firefox | Reconciled result |
+|---|---|---|---|
+| A offline stock guard | OK | OK | `get_stock_availability` returns `[start, true, false]`; after one offline sale of `Premium Muffins 4s` it returns `[start-1, true, false]`; a second cart qty 50 is refused with `Not enough stock offline — Premium Muffins 4s has only {start-1} left.` and adds no outbox entry; the first sale syncs to `accepted` after reconnect |
+| B closing ends session | OK | OK | Fresh online till heartbeat on an open session; submitting a POS Closing Entry ends the `POS Device Session` (`end_reason = closed`) and the closing entry submits |
+
+Tally: Chrome **2/2 OK**, Firefox **2/2 OK**.
+
+### Existing 1a suite — `outbox_acceptance.mjs`
+
+| Browser | Tally | Note |
+|---|---|---|
+| Chrome | **13/13 OK** | first pass 12/13: `session-expired-with-pending-sale` did not show the re-login prompt (known intermittent); isolated rerun passed |
+| Firefox | **13/13 OK** | first pass 12/13: `session-expired-with-pending-sale` did not sync after re-login (known intermittent; same as 1b); isolated rerun passed |
+
+`closing-gate-can-close` passed in both full runs.
+
+### Existing 1b suite — `offline_acceptance.mjs`
+
+Chrome ran scenarios 1–9 and 11 (scenario 12 not part of the 1b 12/12 table):
+
+| Result | Scenarios |
+|---|---|
+| OK | 1, 2a, 2b, 2c, 3, 4, 5, 7, 8, 11 (10/11) |
+| FAIL | 6-clock-set-back, 9-export-import |
+
+- `6-clock-set-back` passed at 23:34 (opening dated 2027-01-01) in an earlier run of the same
+  code. After local midnight it fails because setting the browser clock back 2 h moves the date
+  to the day before the new opening, so `goToPayment` never shows the payment screen. This is a
+  run-time-of-day constraint, not a branch regression.
+- `9-export-import` fails with `window.__pos_outbox.transferButtons` undefined: version-16 commit
+  `c85ebef` (PR #6) removed the export/import toolbar buttons; the harness scenario still calls
+  them. Server import is covered by Python tests.
+- `12-rapid-succession` (added to the harness 2026-12-31) was not accepted: it fails after an
+  offline sale with `selling screen not ready` (item list stays hidden).
+
+Firefox ran the passable subset 1, 2a, 2b, 2c, 3, 4, 5, 7, 8, 11: **10/10 OK**. Scenarios 6, 9 and
+12 were not run in Firefox because of the same constraints above.
+
+Site state after the run: fresh opening `POS-OPE-2027-00004` is open; stock entry
+`MAT-STE-2027-00001` and closing entries `POS-CLO-2027-00003` and `POS-CLO-2027-00004` remain in
+the test site.

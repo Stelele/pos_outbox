@@ -299,6 +299,21 @@ describe("Outbox store", () => {
 		});
 	});
 
+	it("markResult stores the server resolved_at when present", async () => {
+		const { outbox } = await freshOutbox();
+		const entry = await outbox.commitSale(sale());
+
+		await outbox.markResult(entry.uuid, {
+			uuid: entry.uuid,
+			status: "accepted",
+			invoice: "INV-0001",
+			resolved_at: "2026-12-26T10:00:00.123Z",
+		});
+
+		const [stored] = await exportedEntries(outbox);
+		expect(stored.resolved_at).toBe("2026-12-26T10:00:00.123Z");
+	});
+
 	it("markResult maps final server statuses", async () => {
 		const { outbox } = await freshOutbox();
 		const entries = [];

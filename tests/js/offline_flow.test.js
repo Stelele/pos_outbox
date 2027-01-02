@@ -118,6 +118,7 @@ function makeHarness(options = {}) {
 			till_receipt_no: TILL_RECEIPT,
 			status: "pending",
 		})),
+		allEntries: vi.fn(async () => options.outboxEntries || []),
 	};
 	const listeners = new Set();
 	const sender = {
@@ -445,6 +446,124 @@ describe("pos_hooks offline completion flow", () => {
 		expect(harness.printTillReceipt).toHaveBeenCalledTimes(1);
 		expect(harness.makeNewInvoice).toHaveBeenCalledTimes(1);
 		expect(harness.sender.flushNow).not.toHaveBeenCalled();
+	});
+
+	it("blocks an offline sale that exceeds known stock left after local sales", async () => {
+		const tillCopy = makeCopy({
+			items: [
+				{
+					item_code: "ITEM-1",
+					item_name: "Tea",
+					stock_uom: "Nos",
+					uoms: [],
+					is_stock_item: 1,
+				},
+			],
+			stock: { "Stores - TC": { "ITEM-1": 5 } },
+		});
+		const harness = makeHarness({
+			tillCopy,
+			outboxEntries: [
+				{
+					uuid: "pending-1",
+					status: "pending",
+					payload: { items: [{ item_code: "ITEM-1", qty: 4 }] },
+				},
+			],
+		});
+		const before = JSON.parse(JSON.stringify(harness.doc));
+
+		await harness.ctrl.payment.events.submit_invoice();
+
+		expect(blockedMessage(harness)).toContain(
+			"Not enough stock offline — Tea has only 1 left."
+		);
+		expect(harness.outbox.commitSale).not.toHaveBeenCalled();
+		expect(harness.makeNewInvoice).not.toHaveBeenCalled();
+		expect(harness.doc).toEqual(before);
+		expect(harness.ctrl.__outboxSubmitting).toBe(false);
+	});
+
+	it("blocks when cart rows together exceed known stock left", async () => {
+		const tillCopy = makeCopy({
+			items: [
+				{
+					item_code: "ITEM-1",
+					item_name: "Tea",
+					stock_uom: "Nos",
+					uoms: [],
+					is_stock_item: 1,
+				},
+			],
+			stock: { "Stores - TC": { "ITEM-1": 3 } },
+		});
+		const harness = makeHarness({ tillCopy });
+		harness.doc.items.push({
+			item_code: "ITEM-1",
+			item_name: "Tea",
+			qty: 2,
+			rate: 10,
+			uom: "Nos",
+		});
+
+		await harness.ctrl.payment.events.submit_invoice();
+
+		expect(blockedMessage(harness)).toContain(
+			"Not enough stock offline — Tea has only 3 left."
+		);
+		expect(harness.outbox.commitSale).not.toHaveBeenCalled();
+	});
+
+	it("allows a sale covered by snapshot minus local sales and uses UOM conversion", async () => {
+		const tillCopy = makeCopy({
+			items: [
+				{
+					item_code: "ITEM-1",
+					item_name: "Tea",
+					stock_uom: "Nos",
+					uoms: [{ uom: "Box", conversion_factor: 10 }],
+					is_stock_item: 1,
+				},
+			],
+			stock: { "Stores - TC": { "ITEM-1": 25 } },
+		});
+		const harness = makeHarness({
+			tillCopy,
+			outboxEntries: [
+				{
+					uuid: "pending-1",
+					status: "pending",
+					payload: { items: [{ item_code: "ITEM-1", qty: 4 }] },
+				},
+			],
+		});
+		harness.doc.items = [
+			{ item_code: "ITEM-1", item_name: "Tea", qty: 2, uom: "Box", rate: 100, amount: 200 },
+		];
+
+		await harness.ctrl.payment.events.submit_invoice();
+
+		expect(harness.outbox.commitSale).toHaveBeenCalledTimes(1);
+	});
+
+	it("allows a sale when the till copy has no stock data for the item", async () => {
+		const tillCopy = makeCopy({
+			items: [
+				{
+					item_code: "ITEM-1",
+					item_name: "Tea",
+					stock_uom: "Nos",
+					uoms: [],
+					is_stock_item: 1,
+				},
+			],
+			stock: {},
+		});
+		const harness = makeHarness({ tillCopy });
+
+		await harness.ctrl.payment.events.submit_invoice();
+
+		expect(harness.outbox.commitSale).toHaveBeenCalledTimes(1);
 	});
 
 	it("keeps the existing online path and sends the sale to the server", async () => {

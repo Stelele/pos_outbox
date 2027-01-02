@@ -195,18 +195,32 @@ async function rpcFetch(method, args, timeoutMs = SENDER_TIMEOUT_MS) {
 	}
 }
 
-let memoryDeviceUuid = null;
+const memoryDeviceUuids = new Map();
 
-function getDeviceUuid() {
+// The device UUID is kept per POS profile so a browser used with two profiles
+// registers one till device for each profile instead of sharing the first one.
+function getDeviceUuid(profile) {
+	const key = profile ? `${DEVICE_STORAGE_KEY}.${profile}` : DEVICE_STORAGE_KEY;
 	try {
-		const stored = globalThis.localStorage?.getItem(DEVICE_STORAGE_KEY);
+		const storage = globalThis.localStorage;
+		const stored = storage?.getItem(key);
 		if (stored) return stored;
+		if (profile) {
+			// Migrate a till registered before per-profile keys: reuse its UUID so the
+			// upgrade does not register a duplicate POS Till Device.
+			const legacy = storage?.getItem(DEVICE_STORAGE_KEY);
+			if (legacy) {
+				storage?.setItem(key, legacy);
+				storage?.removeItem(DEVICE_STORAGE_KEY);
+				return legacy;
+			}
+		}
 		const value = newId();
-		globalThis.localStorage?.setItem(DEVICE_STORAGE_KEY, value);
+		storage?.setItem(key, value);
 		return value;
 	} catch {
-		if (!memoryDeviceUuid) memoryDeviceUuid = newId();
-		return memoryDeviceUuid;
+		if (!memoryDeviceUuids.has(key)) memoryDeviceUuids.set(key, newId());
+		return memoryDeviceUuids.get(key);
 	}
 }
 
@@ -613,7 +627,7 @@ function initPosOutbox() {
 					const response = await rpcFetch(
 						"pos_outbox.api.device.register_device",
 						{
-							device_uuid: getDeviceUuid(),
+							device_uuid: getDeviceUuid(profile),
 							pos_profile: profile,
 							user_agent: globalThis.navigator?.userAgent || "",
 							persisted: runtime.persisted ? 1 : 0,
@@ -698,6 +712,7 @@ function initPosOutbox() {
 							await outbox.markResult(outcome.uuid, {
 								status: outcome.status,
 								invoice: outcome.invoice ?? null,
+								resolved_at: outcome.resolved_at ?? null,
 							});
 						} catch (error) {
 							console.error("[pos_outbox] held outcome markResult failed", error);
@@ -904,7 +919,7 @@ function initPosOutbox() {
 					const response = await rpcFetch(
 						"pos_outbox.api.device.register_device",
 						{
-							device_uuid: getDeviceUuid(),
+							device_uuid: getDeviceUuid(profile),
 							pos_profile: profile,
 							user_agent: globalThis.navigator?.userAgent || "",
 							persisted: runtime.persisted ? 1 : 0,
